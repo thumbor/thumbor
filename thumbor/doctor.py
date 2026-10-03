@@ -398,6 +398,22 @@ def check_security(cfg):
             )
         )
 
+    if cfg.UPLOAD_ENABLED and not cfg.UPLOAD_AUTH_REQUIRED:
+        print_error(f"{CROSS} Upload API without authentication.")
+
+        warnings.append(
+            format_error(
+                "Security",
+                "The upload API is enabled without authentication.",
+                "Any client that reaches thumbor can upload images. Set "
+                "UPLOAD_AUTH_REQUIRED and UPLOAD_AUTH_TOKENS to require a "
+                "bearer token.\n"
+                "For more information visit "
+                "https://thumbor.readthedocs.io/en/latest/"
+                "how_to_upload_images.html",
+            )
+        )
+
     return errors, warnings
 
 
