@@ -140,5 +140,8 @@ Makefile              ← primary task runner (use this for all common tasks)
   known domains in production using regex patterns.
 - **`MAX_PIXELS`** defaults to 75 megapixels; keep it set to guard against
   decompression bombs.
+- **`UPLOAD_AUTH_REQUIRED`** defaults to `False`. With `UPLOAD_ENABLED`, set
+  it to `True` and list the bearer tokens in `UPLOAD_AUTH_TOKENS`, or any
+  client that reaches thumbor can upload images.
 - CodeQL scans Python and C/C++ code on every push to `master` and weekly via
   GitHub Actions.
