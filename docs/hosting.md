@@ -169,6 +169,7 @@ services:
     environment:
       SECURITY_KEY: "replace-with-your-own-key"
       UPLOAD_ENABLED: "true"
+      UPLOAD_AUTH_TOKENS: "replace with a long random token"
       UPLOAD_DELETE_ALLOWED: "false"
       UPLOAD_PUT_ALLOWED: "false"
       QUALITY: "85"
@@ -176,9 +177,11 @@ services:
       - ./thumbor.conf:/etc/thumbor.conf:ro
 ```
 
-Here the file reads `SECURITY_KEY` as a string and converts the other values
-to Python booleans and integers. Keep `--use-environment` out of this command
-to preserve those types.
+Here the file reads `SECURITY_KEY` and `UPLOAD_AUTH_TOKENS` as strings and
+converts the other values to Python booleans and integers. Keep
+`--use-environment` out of this command to preserve those types. The token
+placeholder has spaces, which a token cannot have, so thumbor refuses to start
+until you replace it.
 
 <!--
 TODO: Update these instructions, as they are severely outdated.

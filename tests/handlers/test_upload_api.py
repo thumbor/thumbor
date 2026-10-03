@@ -7,11 +7,24 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+# pylint: disable=too-many-lines
+
+import contextlib
+import logging
 import re
 import tempfile
-from os.path import exists
+from os.path import exists, join
+from pathlib import Path
 from shutil import rmtree
+from unittest import mock
 
+import pytest
+from tornado.httpserver import HTTPServer
+from tornado.httputil import (
+    HTTPHeaders,
+    HTTPServerRequest,
+    RequestStartLine,
+)
 from tornado.testing import gen_test
 
 from tests.base import (
@@ -28,8 +41,26 @@ from tests.fixtures.images import (
     valid_image,
 )
 from thumbor.config import Config
-from thumbor.context import Context
+from thumbor.context import Context, ServerParameters
+from thumbor.handlers import ImageApiHandler
 from thumbor.importer import Importer
+from thumbor.server import run_server
+from thumbor.upload_auth import UnauthorizedUpload
+
+UPLOAD_TOKEN = "first-upload-token-0123456789abcdef"
+SECOND_UPLOAD_TOKEN = "second-upload-token-0123456789abcdef"
+
+# The id as it goes in the URL and the storage key it would reach.
+OTHER_SHAPE_IDS = (
+    ("image.jpg", "image.jpg"),
+    ("blacklist.txt", "blacklist.txt"),
+    ("a/b", "a/b"),
+    ("a%2Fb", "a/b"),
+    ("http://example.com/image.jpg", "http://example.com/image.jpg"),
+    ("..", ".."),
+    ("a%20b", "a b"),
+    ("", ""),
+)
 
 
 class UploadTestCase(TestCase):
@@ -604,3 +635,521 @@ class UploadAPIValidationTestCase(UploadTestCase):
         expected_path = self.upload_storage.path_on_filesystem(expected_path)
         assert_exists(expected_path)
         assert_same_as(expected_path, VALID_IMAGE_PATH)
+
+
+class UploadAPIImageIdTestCase(UploadTestCase):
+    def get_context(self):
+        cfg = Config()
+        cfg.UPLOAD_ENABLED = True
+        cfg.UPLOAD_PHOTO_STORAGE = "thumbor.storages.file_storage"
+        cfg.FILE_STORAGE_ROOT_PATH = self.root_path
+        cfg.UPLOAD_PUT_ALLOWED = True
+        cfg.UPLOAD_DELETE_ALLOWED = True
+
+        importer = Importer(cfg)
+        importer.import_modules()
+
+        return Context(None, cfg, importer)
+
+    @gen_test
+    async def test_accepts_ids_made_of_letters_digits_hyphen_and_underscore(
+        self,
+    ):
+        for image_id in (
+            "a" * 32,
+            "e5bcf126-791b-4375-9f73-925ab8b9fb",
+            "My_Image-1",
+        ):
+            with self.subTest(image_id=image_id):
+                path = f"{self.base_uri}/{image_id}"
+
+                response = await self.async_put(
+                    path, {"Content-Type": "image/jpeg"}, valid_image()
+                )
+                assert response.code == 204
+
+                response = await self.async_get(path, {"Accept": "image/jpeg"})
+                assert response.code == 200
+
+                response = await self.async_delete(path, {})
+                assert response.code == 204
+
+    async def request_every_method(self, path):
+        responses = [
+            await self.async_put(
+                path, {"Content-Type": "image/jpeg"}, too_small_image()
+            ),
+            await self.async_get(path, {"Accept": "image/jpeg"}),
+            await self.async_fetch(path, method="HEAD"),
+            await self.async_delete(path, {}),
+        ]
+        return [response.code for response in responses]
+
+    @gen_test
+    async def test_keys_of_another_shape_are_not_served_changed_or_removed(
+        self,
+    ):
+        storage = self.context.modules.storage
+
+        for image_id, key in OTHER_SHAPE_IDS:
+            with self.subTest(image_id=image_id):
+                await storage.put(key, valid_image())
+
+                codes = await self.request_every_method(
+                    f"{self.base_uri}/{image_id}"
+                )
+
+                assert codes == [404] * 4
+                assert await storage.get(key) == valid_image()
+
+    @gen_test
+    async def test_other_ids_are_not_found_without_touching_the_storage(self):
+        # Every request builds its own storage objects, so the spies go on
+        # the class, and the accepted id proves that they are reached.
+        storage_class = type(self.context.modules.storage)
+        with contextlib.ExitStack() as stack:
+            spies = [
+                stack.enter_context(
+                    mock.patch.object(
+                        storage_class,
+                        name,
+                        autospec=True,
+                        side_effect=getattr(storage_class, name),
+                    )
+                )
+                for name in ("put", "exists", "get", "remove")
+            ]
+
+            codes = await self.request_every_method(
+                f"{self.base_uri}/{'a' * 32}"
+            )
+            assert codes == [204, 200, 200, 204]
+            assert all(spy.call_count > 0 for spy in spies)
+
+            for spy in spies:
+                spy.reset_mock()
+            for image_id, _ in OTHER_SHAPE_IDS:
+                with self.subTest(image_id=image_id):
+                    codes = await self.request_every_method(
+                        f"{self.base_uri}/{image_id}"
+                    )
+
+                    assert codes == [404] * 4
+                    assert [spy.call_count for spy in spies] == [0] * 4
+
+    @gen_test
+    async def test_deleting_an_image_that_does_not_exist_is_not_found(self):
+        response = await self.async_delete(f"{self.base_uri}/{'b' * 32}", {})
+
+        assert response.code == 404
+
+
+class UploadAPIAuthTestCase(UploadTestCase):
+    upload_put_allowed = True
+    upload_delete_allowed = True
+    upload_auth_tokens = (UPLOAD_TOKEN, SECOND_UPLOAD_TOKEN)
+
+    def get_context(self):
+        cfg = Config()
+        cfg.UPLOAD_ENABLED = True
+        cfg.UPLOAD_PHOTO_STORAGE = "thumbor.storages.file_storage"
+        cfg.FILE_STORAGE_ROOT_PATH = self.root_path
+        cfg.UPLOAD_PUT_ALLOWED = self.upload_put_allowed
+        cfg.UPLOAD_DELETE_ALLOWED = self.upload_delete_allowed
+        cfg.UPLOAD_AUTH_REQUIRED = True
+        cfg.UPLOAD_AUTH_TOKENS = list(self.upload_auth_tokens)
+        cfg.SECURITY_KEY = "upload-auth-test-security-key"
+
+        importer = Importer(cfg)
+        importer.import_modules()
+
+        return Context(self.server, cfg, importer)
+
+    def stored_files(self):
+        return sorted(
+            path for path in Path(self.root_path).rglob("*") if path.is_file()
+        )
+
+    async def post_image(self, authorization=None):
+        headers = {"Content-Type": "image/jpeg"}
+        if authorization is not None:
+            headers["Authorization"] = authorization
+        return await self.async_post(self.base_uri, headers, valid_image())
+
+    async def post_authorized_image(self):
+        response = await self.post_image(f"Bearer {UPLOAD_TOKEN}")
+        assert response.code == 201
+        return response.headers["Location"]
+
+    def assert_unauthorized(self, response, invalid_token=False):
+        assert response.code == 401
+        challenge = 'Bearer realm="thumbor-upload"'
+        if invalid_token:
+            challenge += ', error="invalid_token"'
+        assert response.headers["WWW-Authenticate"] == challenge
+        assert response.body == b""
+
+
+class UploadAPIRequiredAuthTestCase(UploadAPIAuthTestCase):
+    @gen_test
+    async def test_post_without_token_is_unauthorized(self):
+        files_before = self.stored_files()
+
+        response = await self.post_image()
+
+        self.assert_unauthorized(response)
+        assert self.stored_files() == files_before
+
+    @gen_test
+    async def test_form_post_without_token_is_unauthorized(self):
+        files_before = self.stored_files()
+        image = ("media", "croco.jpg", valid_image())
+
+        response = await self.async_post_files(self.base_uri, {}, (image,))
+
+        self.assert_unauthorized(response)
+        assert self.stored_files() == files_before
+
+    @gen_test
+    async def test_post_with_wrong_token_is_unauthorized(self):
+        files_before = self.stored_files()
+
+        response = await self.post_image("Bearer wrong-upload-token")
+
+        self.assert_unauthorized(response, invalid_token=True)
+        assert self.stored_files() == files_before
+
+    @gen_test
+    async def test_post_with_another_scheme_is_unauthorized(self):
+        for authorization in (f"Basic {UPLOAD_TOKEN}", UPLOAD_TOKEN, "Bearer"):
+            with self.subTest(authorization=authorization):
+                response = await self.post_image(authorization)
+
+                self.assert_unauthorized(response)
+
+    @gen_test
+    async def test_post_with_non_ascii_token_is_unauthorized(self):
+        response = await self.post_image("Bearer tok\u00e9n")
+
+        self.assert_unauthorized(response, invalid_token=True)
+
+    @gen_test
+    async def test_post_with_security_key_is_unauthorized(self):
+        security_key = self.context.config.SECURITY_KEY
+        for authorization in (security_key, f"Bearer {security_key}"):
+            with self.subTest(authorization=authorization):
+                response = await self.post_image(authorization)
+
+                assert response.code == 401
+
+    @gen_test
+    async def test_post_with_any_configured_token(self):
+        for authorization in (
+            f"Bearer {UPLOAD_TOKEN}",
+            f"Bearer {SECOND_UPLOAD_TOKEN}",
+            f"bearer {UPLOAD_TOKEN}",
+        ):
+            with self.subTest(authorization=authorization):
+                response = await self.post_image(authorization)
+
+                assert response.code == 201
+                assert "WWW-Authenticate" not in response.headers
+
+    @gen_test
+    async def test_unauthorized_post_does_not_load_the_image(self):
+        # Every request builds its own engine, so the spy goes on the class,
+        # and the authorized request proves that it is reached.
+        engine_class = type(self.context.modules.engine)
+        with mock.patch.object(
+            engine_class, "load", autospec=True, side_effect=engine_class.load
+        ) as load_mock:
+            response = await self.post_image("Bearer wrong-upload-token")
+            loads_when_unauthorized = load_mock.call_count
+            authorized = await self.post_image(f"Bearer {UPLOAD_TOKEN}")
+
+        assert response.code == 401
+        assert loads_when_unauthorized == 0
+        assert authorized.code == 201
+        assert load_mock.call_count == 1
+
+    @gen_test
+    async def test_other_errors_are_answered_without_a_challenge(self):
+        storage_class = type(self.upload_storage)
+        with mock.patch.object(
+            storage_class, "put", side_effect=RuntimeError("disk full")
+        ):
+            response = await self.post_image(f"Bearer {UPLOAD_TOKEN}")
+
+        assert response.code == 500
+        assert "WWW-Authenticate" not in response.headers
+        assert b"500: Internal Server Error" in response.body
+
+    @gen_test
+    async def test_token_is_not_logged(self):
+        with self.assertLogs(level=logging.DEBUG) as logs:
+            response = await self.post_image("Bearer wrong-upload-token")
+
+        assert response.code == 401
+        output = "\n".join(logs.output)
+        assert "wrong-upload-token" not in output
+        assert UPLOAD_TOKEN not in output
+
+    @gen_test
+    async def test_unauthorized_request_is_logged(self):
+        with self.assertLogs(level=logging.WARNING) as logs:
+            response = await self.post_image("Bearer wrong-upload-token")
+
+        assert response.code == 401
+        assert any(
+            "Unauthorized POST request to the upload API" in line
+            for line in logs.output
+        )
+
+    @gen_test
+    async def test_authorized_request_logs_the_token_index(self):
+        with self.assertLogs("thumbor", level=logging.DEBUG) as logs:
+            response = await self.post_image(f"Bearer {SECOND_UPLOAD_TOKEN}")
+
+        assert response.code == 201
+        output = "\n".join(logs.output)
+        assert (
+            "Authorized POST request to the upload API with "
+            "UPLOAD_AUTH_TOKENS entry 1"
+        ) in output
+        assert SECOND_UPLOAD_TOKEN not in output
+
+    def test_prepare_raises_instead_of_finishing(self):
+        request = HTTPServerRequest(
+            start_line=RequestStartLine("POST", self.base_uri, "HTTP/1.1"),
+            headers=HTTPHeaders({"Host": "localhost"}),
+            connection=mock.Mock(),
+        )
+        handler = ImageApiHandler(self._app, request, context=self.context)
+
+        with pytest.raises(UnauthorizedUpload) as error:
+            handler.prepare()
+
+        assert error.value.status_code == 401
+        assert not handler._finished  # pylint: disable=protected-access
+
+    @gen_test
+    async def test_put_requires_a_token(self):
+        location = await self.post_authorized_image()
+        image_path = self.upload_storage.path_on_filesystem(
+            self.get_path_from_location(location)
+        )
+
+        for authorization in (None, "Bearer wrong-upload-token"):
+            with self.subTest(authorization=authorization):
+                headers = {"Content-Type": "image/jpeg"}
+                if authorization is not None:
+                    headers["Authorization"] = authorization
+                response = await self.async_put(
+                    location, headers, too_small_image()
+                )
+
+                assert response.code == 401
+                assert_same_as(image_path, VALID_IMAGE_PATH)
+
+        response = await self.async_put(
+            location,
+            {
+                "Content-Type": "image/jpeg",
+                "Authorization": f"Bearer {SECOND_UPLOAD_TOKEN}",
+            },
+            too_small_image(),
+        )
+
+        assert response.code == 204
+        assert_same_as(image_path, TOO_SMALL_IMAGE_PATH)
+
+    @gen_test
+    async def test_delete_requires_a_token(self):
+        location = await self.post_authorized_image()
+        image_path = self.upload_storage.path_on_filesystem(
+            self.get_path_from_location(location)
+        )
+
+        for headers in ({}, {"Authorization": "Bearer wrong-upload-token"}):
+            with self.subTest(headers=headers):
+                response = await self.async_delete(location, headers)
+
+                assert response.code == 401
+                assert_exists(image_path)
+
+        response = await self.async_delete(
+            location, {"Authorization": f"Bearer {UPLOAD_TOKEN}"}
+        )
+
+        assert response.code == 204
+        assert not exists(image_path)
+
+    @gen_test
+    async def test_get_and_head_do_not_require_a_token(self):
+        location = await self.post_authorized_image()
+
+        response = await self.async_get(location, {"Accept": "image/jpeg"})
+        assert response.code == 200
+        assert_similar_to(response.body, valid_image())
+
+        response = await self.async_fetch(location, method="HEAD")
+        assert response.code == 200
+
+
+class UploadAPIAuthBeforeMethodChecksTestCase(UploadAPIAuthTestCase):
+    upload_put_allowed = False
+    upload_delete_allowed = False
+
+    @gen_test
+    async def test_put_and_delete_without_token_are_unauthorized(self):
+        location = self.base_uri + "/" + "a" * 32
+
+        response = await self.async_put(
+            location, {"Content-Type": "image/jpeg"}, valid_image()
+        )
+        self.assert_unauthorized(response)
+
+        response = await self.async_delete(location, {})
+        self.assert_unauthorized(response)
+
+    @gen_test
+    async def test_put_and_delete_with_token_are_not_allowed(self):
+        location = self.base_uri + "/" + "a" * 32
+        authorization = {"Authorization": f"Bearer {UPLOAD_TOKEN}"}
+
+        response = await self.async_put(
+            location,
+            {"Content-Type": "image/jpeg", **authorization},
+            valid_image(),
+        )
+        assert response.code == 405
+
+        response = await self.async_delete(location, authorization)
+        assert response.code == 405
+
+
+class UploadAPIAuthWithKeyfileTestCase(UploadAPIAuthTestCase):
+    def get_server(self):
+        keyfile = join(self.root_path, "thumbor.key")
+        with open(keyfile, "w", encoding="utf-8") as keyfile_handle:
+            keyfile_handle.write("keyfile-security-key")
+        return ServerParameters(
+            8888, "localhost", "thumbor.conf", keyfile, "info", None
+        )
+
+    @gen_test
+    async def test_keyfile_security_key_is_not_a_token(self):
+        assert self.context.server.security_key == b"keyfile-security-key"
+
+        for authorization in (
+            "keyfile-security-key",
+            "Bearer keyfile-security-key",
+            "MY_SECURE_KEY",
+            "Bearer MY_SECURE_KEY",
+        ):
+            with self.subTest(authorization=authorization):
+                response = await self.post_image(authorization)
+
+                assert response.code == 401
+
+        response = await self.post_image(f"Bearer {UPLOAD_TOKEN}")
+        assert response.code == 201
+
+
+class UploadAPIAuthWithoutValidTokensTestCase(UploadAPIAuthTestCase):
+    upload_auth_tokens = ("", "tok\u00e9n", "with space")
+
+    @gen_test
+    async def test_invalid_configured_tokens_reject_every_request(self):
+        files_before = self.stored_files()
+
+        for authorization in (
+            None,
+            "Bearer ",
+            "Bearer tok\u00e9n",
+            "Bearer with space",
+            "Bearer with",
+        ):
+            with self.subTest(authorization=authorization):
+                response = await self.post_image(authorization)
+
+                assert response.code == 401
+
+        assert self.stored_files() == files_before
+
+
+class UploadAPIAuthDisabledTestCase(UploadAPIAuthTestCase):
+    def get_context(self):
+        context = super().get_context()
+        context.config.UPLOAD_AUTH_REQUIRED = False
+        return context
+
+    @gen_test
+    async def test_post_without_token_when_auth_is_disabled(self):
+        response = await self.post_image()
+
+        assert response.code == 201
+        assert "WWW-Authenticate" not in response.headers
+
+
+class UploadAPIServerBodyLimitTestCase(UploadTestCase):
+    upload_auth_required = True
+
+    def get_server(self):
+        return ServerParameters(
+            8888, "localhost", "thumbor.conf", None, "info", None
+        )
+
+    def get_context(self):
+        cfg = Config()
+        cfg.UPLOAD_ENABLED = True
+        cfg.UPLOAD_PHOTO_STORAGE = "thumbor.storages.file_storage"
+        cfg.FILE_STORAGE_ROOT_PATH = self.root_path
+        cfg.UPLOAD_MAX_SIZE = 72000
+        cfg.UPLOAD_AUTH_REQUIRED = self.upload_auth_required
+        cfg.UPLOAD_AUTH_TOKENS = [UPLOAD_TOKEN]
+
+        importer = Importer(cfg)
+        importer.import_modules()
+
+        return Context(self.server, cfg, importer)
+
+    def get_http_server(self):
+        # The harness listens on its own socket, so run_server() only has to
+        # build the server with the options that thumbor gives it.
+        with (
+            mock.patch.object(HTTPServer, "bind"),
+            mock.patch.object(HTTPServer, "start"),
+        ):
+            return run_server(self._app, self.context)
+
+    async def post_image(self, body):
+        return await self.async_post(
+            self.base_uri, {"Content-Type": "image/jpeg"}, body
+        )
+
+
+class UploadAPIServerBodyLimitWithAuthTestCase(
+    UploadAPIServerBodyLimitTestCase
+):
+    @gen_test
+    async def test_too_heavy_request_does_not_reach_the_handler(self):
+        response = await self.post_image(valid_image())
+        assert response.code == 401
+
+        # Tornado answers 400 and closes the connection without reading the
+        # body, so the client sees one or the other.
+        response = await self.post_image(too_heavy_image())
+        assert response.code in (400, 599)
+
+
+class UploadAPIServerBodyLimitWithoutAuthTestCase(
+    UploadAPIServerBodyLimitTestCase
+):
+    upload_auth_required = False
+
+    @gen_test
+    async def test_too_heavy_image_is_answered_by_the_handler(self):
+        response = await self.post_image(too_heavy_image())
+
+        assert response.code == 412
