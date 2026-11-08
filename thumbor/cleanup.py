@@ -18,7 +18,7 @@ from os.path import join, realpath
 from derpconf.config import ConfigurationError
 
 from thumbor.context import Context
-from thumbor.server import get_config
+from thumbor.server import get_config, get_ignored_config_warning
 from thumbor.storages.file_storage import Storage as FileStorage
 
 FILE_STORAGE = "thumbor.storages.file_storage"
@@ -408,8 +408,15 @@ def get_targets(config, options):
     return targets
 
 
+def warn_about_ignored_config_files(config_path):
+    warning = get_ignored_config_warning(config_path)
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
+
+
 def main(arguments=None):
     options = get_options(arguments)
+    warn_about_ignored_config_files(options.conf)
 
     try:
         config = get_config(options.conf, options.use_environment)
