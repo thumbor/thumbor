@@ -7,6 +7,7 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 import importlib.util
+import os
 from unittest import TestCase, mock
 
 import pytest
@@ -438,3 +439,151 @@ def test_validate_allowed_sizes_requires_a_list(allowed_sizes):
 def test_validate_allowed_sizes_rejects_invalid_entries(size):
     with pytest.raises(RuntimeError, match="Invalid ALLOWED_SIZES entry"):
         validate_allowed_sizes(["400x200", size])
+
+
+def test_get_config_looks_up_etc_before_home_and_working_directory():
+    with mock.patch.object(thumbor.server.Config, "load") as load_mock:
+        get_config(None)
+
+    assert load_mock.call_args.kwargs["lookup_paths"] == [
+        "/etc/",
+        os.path.expanduser("~"),
+        os.curdir,
+        os.path.dirname(thumbor.server.__file__),
+    ]
+
+
+@pytest.fixture(name="config_dirs")
+def fixture_config_dirs(tmp_path, monkeypatch):
+    etc = tmp_path / "etc"
+    home = tmp_path / "home"
+    working = tmp_path / "working"
+    for directory in (etc, home, working):
+        directory.mkdir()
+
+    get_config_directories = thumbor.server.get_config_directories
+
+    def get_config_directories_with_temporary_etc():
+        return [
+            str(etc) if directory == "/etc/" else directory
+            for directory in get_config_directories()
+        ]
+
+    monkeypatch.setattr(
+        thumbor.server,
+        "get_config_directories",
+        get_config_directories_with_temporary_etc,
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(working)
+    return etc, home, working
+
+
+def test_get_config_prefers_etc_over_home_and_working_directory(config_dirs):
+    etc, home, working = config_dirs
+    (etc / "thumbor.conf").write_text('ALLOWED_SOURCES = ["etc"]\n')
+    (home / "thumbor.conf").write_text('ALLOWED_SOURCES = ["home"]\n')
+    (working / "thumbor.conf").write_text('ALLOWED_SOURCES = ["working"]\n')
+
+    config = get_config(None)
+
+    assert config.ALLOWED_SOURCES == ["etc"]
+
+
+def test_get_config_prefers_home_over_working_directory(config_dirs):
+    _, home, working = config_dirs
+    (home / "thumbor.conf").write_text('ALLOWED_SOURCES = ["home"]\n')
+    (working / "thumbor.conf").write_text('ALLOWED_SOURCES = ["working"]\n')
+
+    config = get_config(None)
+
+    assert config.ALLOWED_SOURCES == ["home"]
+
+
+def test_get_config_falls_back_to_working_directory(config_dirs):
+    _, _, working = config_dirs
+    (working / "thumbor.conf").write_text('ALLOWED_SOURCES = ["working"]\n')
+
+    config = get_config(None)
+
+    assert config.ALLOWED_SOURCES == ["working"]
+
+
+def test_ignored_config_warning_names_every_file(config_dirs):
+    etc, home, working = config_dirs
+    for directory in config_dirs:
+        (directory / "thumbor.conf").touch()
+
+    warning = thumbor.server.get_ignored_config_warning(None)
+
+    assert warning.startswith(
+        f"Using {etc / 'thumbor.conf'} and ignoring "
+        f"{home / 'thumbor.conf'}, {working / 'thumbor.conf'}: "
+    )
+    assert "--conf" in warning
+
+
+@pytest.mark.parametrize("with_file", [[], [0], [1], [2]])
+def test_no_ignored_config_warning_without_a_second_file(
+    config_dirs, with_file
+):
+    for index in with_file:
+        (config_dirs[index] / "thumbor.conf").touch()
+
+    assert thumbor.server.get_ignored_config_warning(None) is None
+
+
+def test_no_ignored_config_warning_for_an_explicit_path(config_dirs):
+    for directory in config_dirs:
+        (directory / "thumbor.conf").touch()
+
+    assert thumbor.server.get_ignored_config_warning("my.conf") is None
+
+
+def test_no_ignored_config_warning_when_started_from_home(
+    config_dirs, monkeypatch
+):
+    _, home, _ = config_dirs
+    (home / "thumbor.conf").touch()
+    monkeypatch.chdir(home)
+
+    assert thumbor.server.get_ignored_config_warning(None) is None
+
+
+def test_no_ignored_config_warning_for_a_link_to_the_used_file(config_dirs):
+    _, home, working = config_dirs
+    (home / "thumbor.conf").touch()
+    (working / "thumbor.conf").symlink_to(home / "thumbor.conf")
+
+    assert thumbor.server.get_ignored_config_warning(None) is None
+
+
+def test_main_warns_about_ignored_config_files(config_dirs, caplog):
+    etc, _, working = config_dirs
+    (etc / "thumbor.conf").touch()
+    (working / "thumbor.conf").touch()
+    server_parameters = mock.Mock(
+        config_path=None,
+        use_environment=False,
+        log_level="warning",
+        debug=False,
+        security_key="sec",
+        app_class="thumbor.app.ThumborServiceApp",
+        fd=None,
+        ip="0.0.0.0",
+        port=1234,
+    )
+
+    with (
+        mock.patch.object(
+            thumbor.server,
+            "get_server_parameters",
+            return_value=server_parameters,
+        ),
+        mock.patch.object(thumbor.server, "HTTPServer"),
+        mock.patch.object(thumbor.server, "setup_signal_handler"),
+        mock.patch("tornado.ioloop.IOLoop.instance", create=True),
+    ):
+        main()
+
+    assert thumbor.server.get_ignored_config_warning(None) in caplog.messages

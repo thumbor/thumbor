@@ -19,6 +19,8 @@ from thumbor.config import Config
 from thumbor.context import Context
 from thumbor.storages.file_storage import Storage as FileStorage
 
+# pylint: disable=too-many-lines
+
 EXPIRATION = 60 * 60
 OLD = EXPIRATION + 3600 + 600
 WITHIN_GRACE = EXPIRATION + 600
@@ -851,6 +853,28 @@ def test_mixed_storage_with_file_storage_needs_no_note(tmp_path, capsys):
 
     assert code == 0
     assert "not configured" not in capsys.readouterr().out
+
+
+def test_warns_about_ignored_config_files(tmp_path, monkeypatch, capsys):
+    used = tmp_path / "used"
+    ignored = tmp_path / "ignored"
+    for directory in (used, ignored):
+        directory.mkdir()
+        write_config(directory, {})
+    monkeypatch.setattr(
+        "thumbor.server.get_config_directories",
+        lambda: [str(used), str(ignored)],
+    )
+
+    code = main(["--result-storage"])
+
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith(f"result storage: {used / 'result'}\n")
+    assert captured.err.startswith(
+        f"warning: Using {used / 'thumbor.conf'} and ignoring "
+        f"{ignored / 'thumbor.conf'}: "
+    )
 
 
 def test_verbose_lists_every_file(tmp_path, capsys):
