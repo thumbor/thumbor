@@ -73,30 +73,33 @@ class Transformer:
             self.context.request.crop["right"] -= box[0]
             self.context.request.crop["bottom"] -= box[1]
 
+    def _resolve_orig(self, width, height):
+        source_width, source_height = self.engine.size
+
+        return (
+            source_width if width == "orig" else width,
+            source_height if height == "orig" else height,
+        )
+
     def _calculate_dimensions(self, width, height):
         source_width, source_height = self.engine.size
         source_width = float(source_width)
         source_height = float(source_height)
 
-        if not width and not height:
-            target_width = source_width
-            target_height = source_height
-        else:
-            if width:
-                if width == "orig":
-                    target_width = source_width
-                else:
-                    target_width = float(width)
-            else:
-                target_width = self.engine.get_proportional_width(height)
+        width, height = self._resolve_orig(width, height)
 
-            if height:
-                if height == "orig":
-                    target_height = source_height
-                else:
-                    target_height = float(height)
-            else:
-                target_height = self.engine.get_proportional_height(width)
+        if not width and not height:
+            return source_width, source_height
+
+        if width:
+            target_width = float(width)
+        else:
+            target_width = self.engine.get_proportional_width(height)
+
+        if height:
+            target_height = float(height)
+        else:
+            target_height = self.engine.get_proportional_height(width)
 
         return target_width, target_height
 
@@ -397,12 +400,15 @@ class Transformer:
                 and orientation_width < orientation_height
             )
         ):
-            tmp = self.context.request.width
-            self.context.request.width = self.context.request.height
-            self.context.request.height = tmp
-            tmp = self.requested_width
-            self.requested_width = self.requested_height
-            self.requested_height = tmp
+            # "orig" stands for the source size on the axis it was given
+            # for, so it is resolved before the two axes trade places
+            request = self.context.request
+            request.height, request.width = self._resolve_orig(
+                request.width, request.height
+            )
+            self.requested_height, self.requested_width = self._resolve_orig(
+                self.requested_width, self.requested_height
+            )
             tmp = self.target_width
             self.target_width = self.target_height
             self.target_height = tmp
@@ -443,15 +449,8 @@ class Transformer:
         # ensure that filter should work on the real image size
         # and not on the request size which might be smaller than the
         # resized image in case `full-fit-in` is being used
-        requested_width = (
-            source_width
-            if self.context.request.width == "orig"
-            else self.context.request.width
-        )
-        requested_height = (
-            source_height
-            if self.context.request.height == "orig"
-            else self.context.request.height
+        requested_width, requested_height = self._resolve_orig(
+            self.context.request.width, self.context.request.height
         )
         self.context.request.width = int(max(requested_width, resize_width))
         self.context.request.height = int(max(requested_height, resize_height))
