@@ -316,6 +316,86 @@ class TransformerTestCase(TestCase):
             assert (ctx.request.width, ctx.request.height) == expected
 
     @gen_test
+    async def test_orig_with_a_proportional_dimension(self):
+        for width, height, options in [
+            ("orig", 0, {}),
+            (0, "orig", {}),
+            ("orig", 0, {"fit_in": True}),
+            (0, "orig", {"fit_in": True}),
+            ("orig", 0, {"fit_in": True, "full": True}),
+            (0, "orig", {"fit_in": True, "adaptive": True}),
+            ("orig", 0, {"no_upscale": True}),
+        ]:
+            options = dict(options)
+            no_upscale = options.pop("no_upscale", False)
+            data = TestData(
+                source_width=300,
+                source_height=200,
+                target_width=width,
+                target_height=height,
+                halign="center",
+                valign="middle",
+                focal_points=[],
+                crop_left=None,
+                crop_top=None,
+                crop_right=None,
+                crop_bottom=None,
+                **options,
+            )
+            ctx = data.to_context()
+            ctx.request.no_upscale = no_upscale
+            engine = ctx.modules.engine
+            trans = Transformer(ctx)
+
+            await trans.transform()
+
+            assert trans.get_target_dimensions() == (300, 200)
+            assert all(
+                call == {"width": 300, "height": 200}
+                for call in engine.calls["resize"]
+            )
+            assert not engine.calls["crop"]
+
+    @gen_test
+    async def test_adaptive_fit_in_keeps_orig_on_its_own_axis(self):
+        for full, expected, request_size in [
+            (False, (33, 100), (50, 100)),
+            (True, (50, 150), (50, 150)),
+        ]:
+            for no_upscale in (False, True):
+                data = TestData(
+                    source_width=100,
+                    source_height=300,
+                    target_width="orig",
+                    target_height=50,
+                    halign="center",
+                    valign="middle",
+                    focal_points=[],
+                    crop_left=None,
+                    crop_top=None,
+                    crop_right=None,
+                    crop_bottom=None,
+                    fit_in=True,
+                    adaptive=True,
+                    full=full,
+                )
+                ctx = data.to_context()
+                ctx.request.no_upscale = no_upscale
+                engine = ctx.modules.engine
+                trans = Transformer(ctx)
+
+                await trans.transform()
+
+                width, height = expected
+                assert engine.calls["resize"] == [
+                    {"width": width, "height": height}
+                ], (full, no_upscale)
+                assert (
+                    ctx.request.width,
+                    ctx.request.height,
+                ) == request_size, (full, no_upscale)
+
+    @gen_test
     async def test_can_extract_cover(self):
         data = TestData(
             source_width=800,
