@@ -78,25 +78,23 @@ class Transformer:
         source_width = float(source_width)
         source_height = float(source_height)
 
-        if not width and not height:
-            target_width = source_width
-            target_height = source_height
-        else:
-            if width:
-                if width == "orig":
-                    target_width = source_width
-                else:
-                    target_width = float(width)
-            else:
-                target_width = self.engine.get_proportional_width(height)
+        if width == "orig":
+            width = source_width
+        if height == "orig":
+            height = source_height
 
-            if height:
-                if height == "orig":
-                    target_height = source_height
-                else:
-                    target_height = float(height)
-            else:
-                target_height = self.engine.get_proportional_height(width)
+        if not width and not height:
+            return source_width, source_height
+
+        if width:
+            target_width = float(width)
+        else:
+            target_width = self.engine.get_proportional_width(height)
+
+        if height:
+            target_height = float(height)
+        else:
+            target_height = self.engine.get_proportional_height(width)
 
         return target_width, target_height
 
@@ -378,6 +376,14 @@ class Transformer:
             self.target_width or 1, self.target_height or 1
         )  # avoiding 0px images
 
+    def _resolve_orig(self, width, height):
+        source_width, source_height = self.engine.size
+
+        return (
+            source_width if width == "orig" else width,
+            source_height if height == "orig" else height,
+        )
+
     def fit_in_resize(self):
         source_width, source_height = self.engine.size
         orientation_width, orientation_height = self._calculate_dimensions(
@@ -397,12 +403,15 @@ class Transformer:
                 and orientation_width < orientation_height
             )
         ):
-            tmp = self.context.request.width
-            self.context.request.width = self.context.request.height
-            self.context.request.height = tmp
-            tmp = self.requested_width
-            self.requested_width = self.requested_height
-            self.requested_height = tmp
+            # "orig" stands for the source size on the axis it was given
+            # for, so it is resolved before the two axes trade places
+            request = self.context.request
+            request.height, request.width = self._resolve_orig(
+                request.width, request.height
+            )
+            self.requested_height, self.requested_width = self._resolve_orig(
+                self.requested_width, self.requested_height
+            )
             tmp = self.target_width
             self.target_width = self.target_height
             self.target_height = tmp
