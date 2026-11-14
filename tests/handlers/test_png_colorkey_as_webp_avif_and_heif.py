@@ -18,7 +18,12 @@ from PIL import Image
 from PIL import __version__ as PILLOW_VERSION
 from tornado.testing import gen_test
 
-from tests.base import TestCase, skip_unless_avif, skip_unless_heif
+from tests.base import (
+    TestCase,
+    skip_unless_avif,
+    skip_unless_heif,
+    skip_unless_jxl,
+)
 from thumbor.config import Config
 
 SIZE = (48, 32)
@@ -244,6 +249,11 @@ class PngColorkeyAsWebpAvifAndHeifTestCase(TestCase):
     async def test_heif_keeps_the_hole(self):
         await self.keeps_the_hole("heic", "image/heif")
 
+    @skip_unless_jxl
+    @gen_test
+    async def test_jxl_keeps_the_hole(self):
+        await self.keeps_the_hole("jxl", "image/jxl")
+
     @gen_test
     async def test_webp_has_no_hole_for_a_colorkey_no_pixel_has(self):
         for name in NOT_IN_USE:
@@ -257,6 +267,15 @@ class PngColorkeyAsWebpAvifAndHeifTestCase(TestCase):
         for name in NOT_IN_USE:
             with self.subTest(source=name):
                 body = await self.answer(name, "avif", "image/avif")
+                with Image.open(BytesIO(body)) as image:
+                    assert not image.has_transparency_data
+
+    @skip_unless_jxl
+    @gen_test
+    async def test_jxl_gets_no_alpha_for_a_colorkey_no_pixel_has(self):
+        for name in NOT_IN_USE:
+            with self.subTest(source=name):
+                body = await self.answer(name, "jxl", "image/jxl")
                 with Image.open(BytesIO(body)) as image:
                     assert not image.has_transparency_data
 

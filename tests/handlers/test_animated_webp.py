@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from tornado.testing import gen_test
 
-from tests.base import TestCase
+from tests.base import TestCase, skip_unless_jxl
 from tests.fixtures.animated_webp import (
     DURATIONS,
     animation_bytes,
@@ -164,6 +164,27 @@ class AnimatedWebPTestCase(TestCase):
                         image.convert("RGB").tobytes()
                         == expected.convert("RGB").tobytes()
                     )
+
+    @skip_unless_jxl
+    @gen_test
+    async def test_format_jxl_converts_the_first_transformed_frame(self):
+        url = "/unsafe/32x0/filters:format(jxl)/{}"
+        animated = await self.async_fetch(url.format("opaque.webp"))
+        static = await self.async_fetch(url.format("opaque-first.webp"))
+
+        assert animated.code == static.code == 200
+        assert animated.headers["Content-Type"] == "image/jxl"
+        with (
+            Image.open(BytesIO(animated.body)) as image,
+            Image.open(BytesIO(static.body)) as expected,
+        ):
+            assert image.format == "JXL"
+            assert image.size == (32, 16)
+            assert getattr(image, "n_frames", 1) == 1
+            assert (
+                image.convert("RGB").tobytes()
+                == expected.convert("RGB").tobytes()
+            )
 
     @gen_test
     async def test_static_webp_output_keeps_vary_header(self):
