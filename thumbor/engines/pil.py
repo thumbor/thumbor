@@ -10,6 +10,7 @@
 from contextlib import contextmanager
 from io import BytesIO
 from itertools import chain, product, repeat
+from re import sub
 
 import piexif
 from JpegIPTC import JpegIPTC
@@ -24,6 +25,7 @@ from PIL import (
 from PIL import features as pillow_features
 
 from thumbor.engines import BaseEngine
+from thumbor.engines.extensions.exif_orientation_editor import EXIF_HEADER
 from thumbor.filters.fill import Filter
 from thumbor.utils import deprecated, ensure_srgb, get_color_space, logger
 
@@ -137,6 +139,39 @@ def _gif_palette_frames(data):
         GifImagePlugin.LOADING_STRATEGY = previous
 
 
+def _with_exif_header(exif):
+    if not isinstance(exif, bytes):
+        # Pillow hands the iTXt or zTXt chunk of a PNG named "exif" as text
+        return None
+
+    # Pillow hands the EXIF of a WebP, an AVIF or a HEIF as the file stores
+    # it, for a WebP most often a bare TIFF block. Neither the orientation
+    # editor nor the JPEG writer takes that for EXIF.
+    if exif.startswith((b"II", b"MM")):
+        return EXIF_HEADER + exif
+
+    return exif
+
+
+def _without_exif_header(exif):
+    if exif and exif.startswith(EXIF_HEADER):
+        return exif[len(EXIF_HEADER) :]
+
+    return exif
+
+
+def _without_xmp_orientation(xmp):
+    pattern = (
+        r'tiff:Orientation="[0-9]"|<tiff:Orientation>[0-9]</tiff:Orientation>'
+    )
+    if isinstance(xmp, str):
+        return sub(pattern, "", xmp)
+    if isinstance(xmp, bytes):
+        return sub(pattern.encode(), b"", xmp)
+
+    return xmp
+
+
 class Engine(BaseEngine):
     def __init__(self, context):
         # BaseEngine.__init__ assigns self.image, whose setter reads these.
@@ -205,10 +240,27 @@ class Engine(BaseEngine):
                 frame_engine.exif = self.exif
 
     def reorientate(self, override_exif=True):
+        source_exif = self.exif
         super().reorientate(override_exif)
         if self._webp_durations is not None:
             for frame_engine in self.frame_engines():
                 frame_engine.exif = self.exif
+
+        if self.exif == source_exif:
+            return
+
+        # pillow-heif and pillow-avif-plugin store the EXIF they find in the
+        # image when they are given none, and pillow-heif reads the
+        # orientation from the XMP it finds there too: either one would turn
+        # the pixels that were just rotated once more
+        engines = self.frame_engines() if self.is_multiple() else [self]
+        for engine in engines:
+            info = engine.image.info
+            if "exif" in info:
+                info["exif"] = self.exif
+            for name in ("xmp", "XML:com.adobe.xmp"):
+                if name in info:
+                    info[name] = _without_xmp_orientation(info[name])
 
     def create_image(self, buffer):
         try:
@@ -218,7 +270,7 @@ class Engine(BaseEngine):
 
             return None
         self.icc_profile = img.info.get("icc_profile")
-        self.exif = img.info.get("exif")
+        self.exif = _with_exif_header(img.info.get("exif"))
         self.original_mode = img.mode
 
         if img.mode == "1" and "transparency" in img.info:
@@ -297,7 +349,7 @@ class Engine(BaseEngine):
         try:
             exifs = piexif.load(self.image.info.get("exif"))
         except Exception:
-            return self.image.info.get("exif")
+            return _with_exif_header(self.image.info.get("exif"))
 
         return self.extract_copyright_from_exif(exifs)
 
@@ -712,7 +764,7 @@ class Engine(BaseEngine):
 
         if (
             self.context.config.PRESERVE_EXIF_COPYRIGHT_INFO is True
-            and self.image.info.get("exif") is not None
+            and isinstance(self.image.info.get("exif"), bytes)
         ):
             exif_copyright = self.get_exif_copyright()
             if exif_copyright is not None:
@@ -733,6 +785,9 @@ class Engine(BaseEngine):
                         duration=self._webp_durations,
                         loop=self._webp_loop,
                     )
+                    if "exif" in options:
+                        # Pillow strips the header for a still WebP only
+                        options["exif"] = _without_exif_header(options["exif"])
                 if options["quality"] == 100:
                     logger.debug("webp quality is 100, using lossless instead")
                     options["lossless"] = True
