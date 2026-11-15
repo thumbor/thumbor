@@ -11,7 +11,7 @@ import logging
 from functools import wraps
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 try:
     from PIL import ImageCms  # pylint: disable=ungrouped-imports
@@ -91,6 +91,79 @@ def deprecated(message):
         return wrapper_deprecated
 
     return decorator_deprecated
+
+
+GRAY_16_BITS_BIG_ENDIAN = "I;16B"
+GRAY_16_BITS = ("I;16", "I;16L", GRAY_16_BITS_BIG_ENDIAN)
+
+
+def to_8_bits(img):
+    """
+    Returns a 16-bit grayscale image as an 8-bit one that keeps the high
+    byte of each sample, as Pillow does when it reads 16-bit RGB. Pillow's
+    conversions to the 8-bit modes clip the samples to 255 instead, which
+    leaves the image almost entirely white. A colorkey stays a colorkey
+    while no other sample shares its high byte. Otherwise the samples equal
+    to it, if any, turn transparent in an alpha channel. Any other image is
+    returned unchanged.
+    """
+    if img.mode not in GRAY_16_BITS:
+        return img
+
+    # A rawmode keeps one byte of each sample: the high one when it names
+    # the byte order of the image, the low one when it names the other
+    high_byte, low_byte = "L;16", "L;16B"
+
+    if img.mode == GRAY_16_BITS_BIG_ENDIAN:
+        high_byte, low_byte = low_byte, high_byte
+
+    data = img.tobytes()
+    reduced = Image.frombytes("L", img.size, data, "raw", high_byte)
+    reduced.info = img.info.copy()
+    colorkey = reduced.info.get("transparency")
+
+    if isinstance(colorkey, int):
+        low_bytes = Image.frombytes("L", img.size, data, "raw", low_byte)
+        _reduce_colorkey(reduced, low_bytes, colorkey)
+
+    return reduced
+
+
+def _reduce_colorkey(reduced, low_bytes, colorkey):
+    key_high, key_low = divmod(colorkey, 0x100)
+    same_high = reduced.point(lambda byte: 255 * (byte == key_high))
+    other_low = low_bytes.point(lambda byte: 255 * (byte != key_low))
+    neighbors = ImageChops.darker(same_high, other_low)
+
+    if not neighbors.getbbox():
+        reduced.info["transparency"] = key_high
+        return
+
+    # Opaque samples share the high byte of the colorkey, so that gray
+    # level alone would make them transparent as well
+    del reduced.info["transparency"]
+    alpha = ImageChops.lighter(ImageChops.invert(same_high), other_low)
+
+    if alpha.getextrema()[0] == 0:
+        reduced.putalpha(alpha)
+
+
+def to_little_endian(img):
+    """
+    Returns a big-endian 16-bit grayscale image as a little-endian one.
+    Pillow resamples the bytes of a big-endian image as little-endian
+    samples, which scrambles it, and pillow_heif refuses the mode. Any other
+    image is returned unchanged.
+    """
+    if img.mode != GRAY_16_BITS_BIG_ENDIAN:
+        return img
+
+    swapped = Image.frombytes(
+        "I;16", img.size, img.tobytes(), "raw", GRAY_16_BITS_BIG_ENDIAN
+    )
+    swapped.info = img.info.copy()
+
+    return swapped
 
 
 def get_profile_and_color_space(icc):
