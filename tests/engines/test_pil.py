@@ -30,6 +30,7 @@ from thumbor.engines.pil import (
     KEEP_EXIF_COPYRIGHT_TAGS,
     Engine,
     _gif_frames_share_transparency,
+    _gif_transparency_indexes,
 )
 
 FIXTURES_PATH = abspath(join(dirname(__file__), "../fixtures/"))
@@ -1176,6 +1177,71 @@ def test_animated_gif_frames_keep_opaque_edges_in_the_transparent_color():
     result = engine.read(".gif")
 
     assert _visible_frames(result) == [_visible_pixels(f) for f in frames]
+
+
+def _expected_visible_frames(engine):
+    return [
+        _visible_pixels(frame.image.copy()) for frame in engine.frame_engines()
+    ]
+
+
+def test_animated_gif_starting_transparent_keeps_a_single_header():
+    blank = Image.new("RGBA", (48, 24), (0, 0, 0, 0))
+    squares = _moving_squares((220, 40, 60), (40, 160, 60))
+    frames = [blank, squares[0], blank, squares[1], blank]
+    engine = Engine(PilEngineTestCase().get_context())
+    engine.load(_animated_gif(frames, disposal=2), ".gif")
+    expected = _expected_visible_frames(engine)
+
+    result = engine.read(".gif")
+
+    # Pillow reads past a second GIF header, browsers and gifsicle do not
+    assert len(_gif_transparency_indexes(result)) == len(frames)
+    assert _visible_frames(result) == expected
+
+
+def test_animated_gif_sharing_its_first_frame_keeps_a_single_header():
+    blank = Image.new("RGBA", (48, 24), (0, 0, 0, 0))
+    frames = [blank, *_moving_squares((220, 40, 60), (40, 160, 60))]
+    engine = Engine(PilEngineTestCase().get_context())
+    engine.load(_animated_gif(frames, disposal=2), ".gif")
+    frame_engines = engine.frame_engines()
+    frame_engines[-1].image = frame_engines[0].image
+    expected = _expected_visible_frames(engine)
+
+    result = engine.read(".gif")
+
+    assert len(_gif_transparency_indexes(result)) == len(frames)
+    assert _visible_frames(result) == expected
+
+
+@pytest.mark.parametrize("first_visible", [True, False])
+def test_animated_gif_painting_past_its_palette_keeps_its_frames(
+    first_visible,
+):
+    frames = [Image.new("P", (48, 24), 3) for _ in range(3)]
+    frames[0].putpalette(
+        [220, 40, 60, 40, 160, 60, 40, 60, 220, 250, 250, 250]
+    )
+    if first_visible:
+        ImageDraw.Draw(frames[0]).rectangle([0, 4, 12, 16], fill=0)
+    # Past the four entries of the color table
+    frames[1].paste(4, (0, 0, 48, 24))
+    ImageDraw.Draw(frames[2]).rectangle([16, 4, 28, 16], fill=1)
+    header, _ = GifImagePlugin.getheader(frames[0])
+    source = b"".join(header)
+    for frame in frames:
+        source += b"".join(
+            GifImagePlugin.getdata(frame, transparency=3, disposal=2)
+        )
+    engine = Engine(PilEngineTestCase().get_context())
+    engine.load(source + b";", ".gif")
+    expected = _expected_visible_frames(engine)
+
+    result = engine.read(".gif")
+
+    assert len(_gif_transparency_indexes(result)) == len(frames)
+    assert _visible_frames(result) == expected
 
 
 @pytest.mark.parametrize("resize", [False, True])
