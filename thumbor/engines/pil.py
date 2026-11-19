@@ -7,6 +7,8 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+# pylint: disable=too-many-lines
+
 from contextlib import contextmanager
 from io import BytesIO
 from itertools import chain, product, repeat
@@ -476,6 +478,33 @@ class Engine(BaseEngine):
 
         return False
 
+    @staticmethod
+    def _unused_gif_color(frames):
+        used_colors = set()
+        for frame in frames:
+            if frame.mode == "P":
+                palette = frame.getpalette()
+                used_colors.update(
+                    zip(palette[::3], palette[1::3], palette[2::3])
+                )
+                # A visible index past the palette paints the black that
+                # _disposable_gif_frames pads the palette with
+                transparency = frame.info.get("transparency")
+                counts = frame.histogram()
+                if any(
+                    counts[index]
+                    for index in range(len(palette) // 3, 256)
+                    if index != transparency
+                ):
+                    used_colors.add((0, 0, 0))
+            else:
+                used_colors.update((gray,) * 3 for gray in range(256))
+        return next(
+            color
+            for color in product(range(256), repeat=3)
+            if color not in used_colors
+        )
+
     def _disposable_gif_frames(self, frames):
         # Pillow crops every frame after a disposed one to what differs from
         # a background painted with the first frame's transparent entry, so
@@ -488,23 +517,10 @@ class Engine(BaseEngine):
         # entry gets a color that no frame uses. They stay RGB, since an
         # RGBA one in the first frame makes Pillow 11.0 raise "invalid
         # palette size".
-        used_colors = set()
-        for frame in frames:
-            if frame.mode == "P":
-                palette = frame.getpalette()
-                used_colors.update(
-                    zip(palette[::3], palette[1::3], palette[2::3])
-                )
-            else:
-                used_colors.update((gray,) * 3 for gray in range(256))
-        unused_color = next(
-            color
-            for color in product(range(256), repeat=3)
-            if color not in used_colors
-        )
+        unused_color = self._unused_gif_color(frames)
 
         disposable = []
-        for frame in frames:
+        for frame_number, frame in enumerate(frames):
             if frame.mode != "P":
                 disposable.append(frame)
                 continue
@@ -542,6 +558,15 @@ class Engine(BaseEngine):
                 transparency = len(used)
                 colors.append(None)
             colors[transparency] = unused_color
+            # Pillow 13.0 and earlier write a second GIF header, which
+            # browsers and gifsicle stop at, before a frame that matches the
+            # background they paint with the first frame's transparent entry
+            # (python-pillow/Pillow#10692 fixes it upstream). When the first
+            # frame has a palette, only an entirely transparent frame with
+            # that palette does, so an entirely transparent first frame gets
+            # a palette no other frame can have.
+            if frame_number == 0 and len(colors) == 1:
+                colors.append(unused_color)
 
             trimmed = self._palette_indexes(frame).point(positions)
             trimmed.putpalette([value for color in colors for value in color])
