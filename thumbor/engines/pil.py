@@ -7,6 +7,8 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+# pylint: disable=too-many-lines
+
 from contextlib import contextmanager
 from io import BytesIO
 from itertools import chain, product, repeat
@@ -435,6 +437,12 @@ class Engine(BaseEngine):
         # The writer marks the transparent palette entry only on the frames
         # it quantizes itself, not on those create_image() quantized from
         # RGBA, so they would lose their transparency
+        Engine._mark_transparent_entry(image)
+
+        return image
+
+    @staticmethod
+    def _mark_transparent_entry(image):
         if (
             image.mode == "P"
             and "transparency" not in image.info
@@ -445,7 +453,56 @@ class Engine(BaseEngine):
                     image.info["transparency"] = index
                     break
 
-        return image
+    @staticmethod
+    def _apply_transparent_entry(image):
+        transparency = image.info.get("transparency")
+        if image.mode != "P" or not isinstance(transparency, int):
+            return
+
+        # Not apply_transparency(), which raises for an entry past the
+        # palette: a GIF can name a transparent one past its color table
+        palette = image.getpalette("RGBA")
+        palette += [0, 0, 0, 255] * (transparency + 1 - len(palette) // 4)
+        palette[transparency * 4 + 3] = 0
+        image.putpalette(palette, "RGBA")
+
+    @staticmethod
+    def _frames_for_one_palette(images):
+        # An animated PNG holds a single palette, and Pillow before 13
+        # writes every frame with the first one's, so frames that do not
+        # share a palette and a transparent entry go in full color. Pillow
+        # 13 converts frames of different palettes by itself and writes
+        # the same file, so there this costs one more copy of them. It
+        # runs on every version anyway, to keep a single path under test
+        if any(image.mode != "P" for image in images):
+            return images
+
+        palettes = {
+            (tuple(image.getpalette("RGBA")), image.info.get("transparency"))
+            for image in images
+        }
+        if len(palettes) == 1 and not any(
+            map(Engine._paints_entry_past_palette, images)
+        ):
+            return images
+
+        transparent = any(image.has_transparency_data for image in images)
+        mode = "RGBA" if transparent else "RGB"
+
+        # convert() rewrites the palette of the image it is called on
+        return [image.copy().convert(mode) for image in images]
+
+    @staticmethod
+    def _paints_entry_past_palette(image):
+        # The pixels of a PNG cannot use an entry its palette lacks, and
+        # a GIF can name a transparent one past its color table
+        transparency = image.info.get("transparency")
+        entries = len(image.getpalette("RGBA")) // 4
+        return (
+            isinstance(transparency, int)
+            and transparency >= entries
+            and image.getextrema()[1] >= entries
+        )
 
     @staticmethod
     def _palette_indexes(frame):
@@ -824,6 +881,17 @@ class Engine(BaseEngine):
             if self._clears_pixels(images):
                 images = self._disposable_gif_frames(images)
                 options.update(disposal=2, optimize=False)
+        elif self.image.format in ("WEBP", "AVIF", "HEIF"):
+            # None of these holds a palette, and the writers that convert a
+            # palette frame look for its transparency in different places:
+            # pillow_heif only in info, the WebP writer of Pillow 10 and
+            # pillow-avif-plugin 1.4.1 only in the palette. Each frame gets
+            # both, which is cheaper than holding all of them as RGBA
+            for image in images:
+                self._mark_transparent_entry(image)
+                self._apply_transparent_entry(image)
+        elif self.image.format == "PNG":
+            images = self._frames_for_one_palette(images)
         # fill(), background_color() and frame() replace each frame with a
         # new canvas, which has no duration of its own
         loaded_durations = chain(self.frame_durations, repeat(80))
