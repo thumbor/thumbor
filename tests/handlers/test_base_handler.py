@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import pytest
 import tornado.web
+from PIL import Image
 from tornado.testing import gen_test
 
 import thumbor.engines.pil
@@ -596,3 +597,60 @@ class ImagingOperationsTestCase(BaseImagingTestCase):
                     "[PILEngine] HEIF encoding unavailable, defaulting to .png",
                 )
             ]
+
+    @gen_test
+    async def test_palette_png_stays_indexed_without_the_encoder(self):
+        for requested, flag in (("avif", "HAVE_AVIF"), ("heic", "HAVE_HEIF")):
+            with (
+                self.subTest(format=requested),
+                mock.patch.object(thumbor.engines.pil, flag, False),
+            ):
+                response = await self.async_fetch(
+                    f"/unsafe/100x100/filters:format({requested})/"
+                    "paletted-transparent.png"
+                )
+
+                assert response.code == 200
+                engine = Engine(self.context)
+                engine.load(response.body, None)
+                assert engine.extension == ".png"
+                assert engine.image.mode == "P"
+
+    @gen_test
+    @pytest.mark.usefixtures("unittest_caplog")
+    async def test_animated_gif_keeps_its_format_without_the_encoder(self):
+        self.caplog.set_level(logging.WARNING)
+        # Pillow registers its own writers on first use, AVIF among them
+        Image.init()
+        for requested, flag, encoder in (
+            ("heic", "HAVE_HEIF", "HEIF"),
+            ("heif", "HAVE_HEIF", "HEIF"),
+            ("avif", "HAVE_AVIF", "AVIF"),
+        ):
+            self.caplog.clear()
+            with (
+                self.subTest(format=requested),
+                mock.patch.object(thumbor.engines.pil, flag, False),
+                mock.patch.dict(Image.SAVE_ALL),
+            ):
+                # A missing plugin leaves Pillow without the writer as well
+                Image.SAVE_ALL.pop(encoder, None)
+                response = await self.async_fetch(
+                    f"/unsafe/40x30/filters:format({requested})/animated.gif"
+                )
+
+                assert response.code == 200
+                assert response.headers["Content-Type"] == "image/gif"
+                engine = Engine(self.context)
+                engine.load(response.body, None)
+                assert engine.extension == ".gif"
+                assert engine.frame_count == 2
+                assert engine.size == (40, 30)
+                assert self.caplog.record_tuples == [
+                    (
+                        "thumbor",
+                        logging.WARNING,
+                        f"[PILEngine] {encoder} encoding unavailable, "
+                        "defaulting to .gif",
+                    )
+                ]

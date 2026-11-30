@@ -563,7 +563,9 @@ class Engine(BaseEngine):
             self.exif = first_frame.exif
 
         img_buffer = BytesIO()
-        requested_extension = extension or self.extension
+        requested_extension = self._encodable_extension(
+            extension or self.extension
+        )
 
         # 1 and P mode images will be much smaller if converted back to
         # their original mode. So let's do that after resizing. Get $$.
@@ -604,20 +606,6 @@ class Engine(BaseEngine):
                     self._preserve_gif_transparency(unquantized)
 
         ext = requested_extension or self.get_default_extension()
-
-        if ext in (".heic", ".heif") and not HAVE_HEIF:
-            logger.warning(
-                "[PILEngine] HEIF encoding unavailable, defaulting to %s",
-                self.extension,
-            )
-            ext = self.extension
-
-        if ext == ".avif" and not HAVE_AVIF:
-            logger.warning(
-                "[PILEngine] AVIF encoding unavailable, defaulting to %s",
-                self.extension,
-            )
-            ext = self.extension
 
         options = {"quality": quality}
 
@@ -806,7 +794,24 @@ class Engine(BaseEngine):
 
         return results
 
+    def _encodable_extension(self, extension):
+        if extension in (".heic", ".heif") and not HAVE_HEIF:
+            encoder = "HEIF"
+        elif extension == ".avif" and not HAVE_AVIF:
+            encoder = "AVIF"
+        else:
+            return extension
+
+        logger.warning(
+            "[PILEngine] %s encoding unavailable, defaulting to %s",
+            encoder,
+            self.extension,
+        )
+
+        return self.extension
+
     def read_multiple(self, images, extension=None):
+        extension = self._encodable_extension(extension)
         self.image.format = FORMATS.get(
             extension or self.extension, FORMATS[self.get_default_extension()]
         )
