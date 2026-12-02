@@ -29,7 +29,7 @@ class Detector(BaseDetector):
                 )
                 Detector.detect_task = celery_tasks.get_detect_task()
 
-            Detector.detect_task.delay(
+            Detector.detect_task.delay(  # pylint: disable=no-member
                 "all",
                 self.context.request.image_url,
                 self.context.request.image_url,
