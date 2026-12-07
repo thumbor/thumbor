@@ -737,6 +737,8 @@ class Engine(BaseEngine):
                     logger.debug("webp quality is 100, using lossless instead")
                     options["lossless"] = True
                     options.pop("quality")
+                elif options["quality"] == "keep":
+                    options.pop("quality")
 
                 if self.image.mode not in ["RGB", "RGBA"]:
                     keep_alpha = (
