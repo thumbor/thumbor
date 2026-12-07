@@ -29,6 +29,11 @@ class Optimizer(BaseOptimizer):
         shutil.copyfile(input_file, output_file)
 ```
 
+If the engine writes a format other than the requested one, `image_extension`
+is the extension of the written format, as thumbor detects it from the bytes.
+That happens, for example, without the encoder for `format(avif)` or
+`format(heic)`, and for a TIFF source, which is written as PNG.
+
 The base `run_optimizer()` implementation checks `should_run()`, writes the
 buffer to a temporary input file, calls `optimize()` with the input and output
 file paths and returns the bytes written to the output file. The return value
