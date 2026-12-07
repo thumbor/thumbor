@@ -9,17 +9,23 @@
 
 import builtins
 import importlib.util
+from io import BytesIO
 from os.path import abspath, dirname, join
 from struct import pack
 from unittest import TestCase, mock
 from xml.etree.ElementTree import ParseError
 
+import cairosvg
 import pytest
+from PIL import Image
 
 import thumbor.engines
 from thumbor.config import Config
-from thumbor.context import Context
-from thumbor.engines import BaseEngine
+from thumbor.context import Context, RequestParameters
+from thumbor.engines import BaseEngine, svg_document_size
+from thumbor.filters import FiltersFactory, no_upscale
+from thumbor.point import FocalPoint
+from thumbor.url import Url
 
 # pylint: disable=line-too-long
 
@@ -133,7 +139,7 @@ class BaseEngineTestCase(TestCase):
                     </svg>"""
         returned_buffer = self.engine.convert_svg_to_png(buffer)
         assert mock_log_error.called
-        assert buffer == returned_buffer
+        assert returned_buffer == buffer
 
     @mock.patch("thumbor.engines.cairosvg", new=None)
     @mock.patch("thumbor.engines.logger.error")
@@ -331,3 +337,537 @@ class BaseEngineTestCase(TestCase):
         assert not self.engine.flip_vertically.called
         assert self.image == ((1, 2), (3, 4))
         assert self.engine.get_orientation() == 1
+
+
+RED_BLUE_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" '
+    b'viewBox="0 0 200 100"><rect width="100" height="100" fill="#ff0000"/>'
+    b'<rect x="100" width="100" height="100" fill="#0000ff"/></svg>'
+)
+RED = (255, 0, 0, 255)
+BLUE = (0, 0, 255, 255)
+
+
+def svg_request(url):
+    return RequestParameters(**Url.parse_decrypted(url))
+
+
+def svg_engine(request, filters=(no_upscale.Filter,), **config):
+    context = Context(
+        config=Config(
+            SECURITY_KEY="ACME-SEC", ENGINE="thumbor.engines", **config
+        )
+    )
+    context.filters_factory = FiltersFactory(filters)
+    context.request = request
+    engine = BaseEngine(context)
+    request.engine = engine
+    return engine
+
+
+def rasterize(engine, buffer=RED_BLUE_SVG):
+    png = engine.convert_svg_to_png(buffer)
+    assert engine.extension == ".png"
+    return Image.open(BytesIO(png)).convert("RGBA")
+
+
+def red_svg(root):
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" {root}>'
+        '<rect width="100%" height="100%" fill="#f00"/></svg>'
+    ).encode()
+
+
+def crop_box(request):
+    crop = request.crop
+    return crop["left"], crop["top"], crop["right"], crop["bottom"]
+
+
+@pytest.mark.parametrize(
+    "url, expected_size",
+    [
+        ("/fit-in/100x100/red-blue.svg", (100, 50)),
+        ("/fit-in/400x400/red-blue.svg", (400, 200)),
+        ("/fit-in/400x400/filters:no_upscale()/red-blue.svg", (200, 100)),
+        (
+            "/fit-in/400x400/filters:format(png):no_upscale()/red-blue.svg",
+            (200, 100),
+        ),
+        (
+            "/fit-in/400x400/filters:watermark(no_upscale().svg,0,0,0)/red-blue.svg",
+            (400, 200),
+        ),
+        ("/full-fit-in/400x400/red-blue.svg", (800, 400)),
+        ("/adaptive-fit-in/100x200/red-blue.svg", (200, 100)),
+        ("/400x400/filters:stretch()/red-blue.svg", (800, 400)),
+        ("/400x400/filters:no_upscale()/red-blue.svg", (200, 100)),
+        ("/100x100/red-blue.svg", (200, 100)),
+        ("/400x400/red-blue.svg", (800, 400)),
+        ("/100x0/red-blue.svg", (100, 50)),
+        ("/0x50/red-blue.svg", (100, 50)),
+        ("/fit-in/0x400/red-blue.svg", (800, 400)),
+        ("/0x0/red-blue.svg", (200, 100)),
+        ("/origx100/red-blue.svg", (200, 100)),
+    ],
+)
+def test_svg_is_drawn_at_the_size_the_transforms_need(url, expected_size):
+    image = rasterize(svg_engine(svg_request(url)))
+
+    width, height = image.size
+    assert image.size == expected_size
+    assert image.getpixel((0, 0)) == RED
+    assert image.getpixel((width - 1, height - 1)) == BLUE
+
+
+@pytest.mark.parametrize(
+    "url, expected_size, expected_request_size",
+    [
+        ("/origx400/red-blue.svg", (800, 400), (200, 400)),
+        ("/400xorig/red-blue.svg", (400, 200), (400, 100)),
+        ("/10x10:110x60/400xorig/red-blue.svg", (800, 400), (400, 50)),
+        ("/fit-in/origx50/red-blue.svg", (100, 50), (200, 50)),
+        ("/origxorig/red-blue.svg", (200, 100), ("orig", "orig")),
+    ],
+)
+def test_svg_orig_means_the_document_size(
+    url, expected_size, expected_request_size
+):
+    request = svg_request(url)
+
+    image = rasterize(svg_engine(request))
+
+    request_size = (request.width, request.height)
+    assert image.size == expected_size
+    assert request_size == expected_request_size
+
+
+def test_svg_orig_of_a_document_thinner_than_a_pixel_is_the_size_drawn():
+    request = svg_request("/origxorig/thin.svg")
+
+    image = rasterize(svg_engine(request), red_svg('width="0.4" height="100"'))
+
+    request_size = (request.width, request.height)
+    assert image.size == (1, 250)
+    assert request_size == (1, 250)
+
+
+def test_svg_crop_and_focal_points_follow_the_raster_scale():
+    request = svg_request("/10x10:110x60/200x100/red-blue.svg")
+    request.focal_points.append(FocalPoint.from_square(150, 0, 50, 100))
+
+    image = rasterize(svg_engine(request))
+
+    assert image.size == (400, 200)
+    assert request.crop == {"left": 20, "top": 20, "right": 220, "bottom": 120}
+    point = request.focal_points[0]
+    assert (point.x, point.y, point.width, point.height) == (
+        350,
+        100,
+        100,
+        200,
+    )
+    assert point.weight == 5000
+
+
+@pytest.mark.parametrize(
+    "url, expected_crop",
+    [
+        # edges that land on half a pixel move together
+        ("/3x0:5x100/1x50/red-blue.svg", (2, 0, 3, 50)),
+        ("/0x13:200x15/fit-in/100x1/red-blue.svg", (0, 6, 100, 7)),
+        ("/13x13:113x63/150x75/red-blue.svg", (20, 20, 170, 95)),
+        ("/11x11:111x61/150x75/red-blue.svg", (16, 16, 166, 91)),
+        # the size is the one the transformer derives for a raster
+        ("/10x10:110x60/37x0/red-blue.svg", (4, 4, 41, 22)),
+        ("/10x10:110x40/33x0/red-blue.svg", (3, 3, 36, 13)),
+        # an area thinner than a pixel keeps one, inside the raster
+        ("/100x0:103x100/fit-in/10x10/red-blue.svg", (10, 0, 11, 10)),
+        ("/0x40:200x43/20x0/red-blue.svg", (0, 4, 20, 5)),
+        ("/197x0:200x100/fit-in/10x10/red-blue.svg", (19, 0, 20, 10)),
+        ("/0x97:200x100/20x0/red-blue.svg", (0, 9, 20, 10)),
+    ],
+)
+def test_svg_scaled_crop_keeps_the_size_of_its_area(url, expected_crop):
+    request = svg_request(url)
+
+    rasterize(svg_engine(request))
+
+    assert crop_box(request) == expected_crop
+
+
+@pytest.mark.parametrize(
+    "url, expected_size, expected_crop",
+    [
+        (
+            "/10x10:9999x9999/190x0/red-blue.svg",
+            (200, 100),
+            (10, 10, 9999, 9999),
+        ),
+        # an area that is empty in the document is empty in the raster
+        ("/110x60:10x10/100x0/red-blue.svg", (100, 50), (0, 0, 0, 0)),
+        ("/0x60:200x10/100x0/red-blue.svg", (100, 50), (0, 0, 0, 0)),
+        ("/300x0:400x100/800x0/red-blue.svg", (800, 400), (0, 0, 0, 0)),
+        (f"/{'9' * 320}x0:10x10/100x0/red-blue.svg", (100, 50), (0, 0, 0, 0)),
+    ],
+)
+def test_svg_crop_is_limited_to_the_document_like_a_raster(
+    url, expected_size, expected_crop
+):
+    request = svg_request(url)
+
+    image = rasterize(svg_engine(request))
+
+    assert image.size == expected_size
+    assert crop_box(request) == expected_crop
+
+
+def test_svg_scaled_focal_point_is_rounded_to_whole_pixels():
+    request = svg_request("/250x125/red-blue.svg")
+    request.focal_points.append(FocalPoint(3, 5, width=5, height=3, weight=15))
+
+    rasterize(svg_engine(request))
+
+    point = request.focal_points[0]
+    assert (point.x, point.y, point.width, point.height) == (4, 6, 6, 4)
+
+
+def test_svg_focal_point_too_large_for_a_float_is_scaled():
+    request = svg_request("/100x50/red-blue.svg")
+    request.focal_points.append(FocalPoint.from_square(0, 0, 10**320, 8))
+
+    rasterize(svg_engine(request))
+
+    point = request.focal_points[0]
+    assert (point.x, point.y) == (10**320 // 4, 2)
+    assert (point.width, point.height) == (10**320 // 2, 4)
+
+
+def test_svg_focal_points_keep_the_weights_the_detector_storage_can_read():
+    request = svg_request("/2x2/red-blue.svg")
+    request.focal_points.append(FocalPoint.from_square(0, 0, 10, 10))
+    request.focal_points.append(FocalPoint.from_square(180, 0, 20, 20))
+
+    rasterize(svg_engine(request))
+
+    stored_points = [
+        FocalPoint.from_dict(point.to_dict()) for point in request.focal_points
+    ]
+    assert [point.weight for point in stored_points] == [100, 400]
+
+
+def test_svg_ignores_no_upscale_when_the_filter_is_not_registered():
+    request = svg_request("/fit-in/400x400/filters:no_upscale()/red-blue.svg")
+
+    assert rasterize(svg_engine(request, filters=())).size == (400, 200)
+
+
+def test_svg_accepts_a_request_whose_filters_are_a_list():
+    request = RequestParameters(width=400, height=400)
+
+    assert rasterize(svg_engine(request)).size == (800, 400)
+
+
+@pytest.mark.parametrize(
+    "config, expected_size",
+    [({"MAX_WIDTH": 1000}, (1000, 500)), ({"MAX_HEIGHT": 100}, (200, 100))],
+)
+def test_svg_raster_stays_within_max_width_and_height(config, expected_size):
+    engine = svg_engine(svg_request("/1000x1000/red-blue.svg"), **config)
+
+    assert rasterize(engine).size == expected_size
+
+
+@pytest.mark.parametrize(
+    "url, config, expected_size, expected_request_size",
+    [
+        ("/origxorig/red-blue.svg", {"MAX_WIDTH": 100}, (100, 50), (100, 50)),
+        ("/origx20/red-blue.svg", {"MAX_WIDTH": 100}, (100, 50), (100, 20)),
+        ("/400xorig/red-blue.svg", {"MAX_HEIGHT": 50}, (100, 50), (400, 50)),
+        (
+            "/10x10:110x60/origxorig/red-blue.svg",
+            {"MAX_WIDTH": 100},
+            (100, 50),
+            (50, 25),
+        ),
+        (
+            "/10x10:111x63/origxorig/red-blue.svg",
+            {"MAX_WIDTH": 150},
+            (150, 75),
+            (76, 40),
+        ),
+        (
+            "/0x0:1x1/origxorig/red-blue.svg",
+            {"MAX_WIDTH": 80},
+            (80, 40),
+            (1, 1),
+        ),
+        (
+            "/origxorig/red-blue.svg",
+            {"MAX_PIXELS": 5000},
+            (100, 50),
+            (100, 50),
+        ),
+    ],
+)
+def test_svg_orig_follows_the_size_limits(
+    url, config, expected_size, expected_request_size
+):
+    request = svg_request(url)
+
+    image = rasterize(svg_engine(request, **config))
+
+    request_size = (request.width, request.height)
+    assert image.size == expected_size
+    assert request_size == expected_request_size
+
+
+@pytest.mark.parametrize("max_pixels", [0, "abc"])
+def test_svg_raster_uses_pillows_limit_when_max_pixels_is_unusable(
+    max_pixels,
+):
+    engine = svg_engine(
+        svg_request("/400x400/red-blue.svg"), MAX_PIXELS=max_pixels
+    )
+
+    with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 10000):
+        assert rasterize(engine).size == (140, 70)
+
+
+@pytest.mark.parametrize(
+    "root, url, config, expected_size",
+    [
+        (
+            'width="5000" height="1"',
+            "/100x100/banner.svg",
+            {"MAX_WIDTH": 1000},
+            (100, 100),
+        ),
+        (
+            'width="1" height="5000"',
+            "/100x100/banner.svg",
+            {"MAX_HEIGHT": 1000},
+            (100, 100),
+        ),
+        (
+            'width="1" height="5000"',
+            "/10x10/banner.svg",
+            {"MAX_PIXELS": 1000},
+            (10, 10),
+        ),
+    ],
+)
+def test_svg_one_pixel_floor_falls_back_to_the_request_box(
+    root, url, config, expected_size
+):
+    engine = svg_engine(svg_request(url), **config)
+
+    assert rasterize(engine, red_svg(root)).size == expected_size
+
+
+@pytest.mark.parametrize(
+    "url, max_pixels, expected_size",
+    [
+        ("/400x400/red-blue.svg", None, (800, 400)),
+        ("/400x400/red-blue.svg", 80000, (400, 200)),
+        ("/400x400/red-blue.svg", 79999, (399, 200)),
+        ("/400x400/red-blue.svg", 10000, (140, 70)),
+        ("/0x0/red-blue.svg", 10000, (140, 70)),
+    ],
+)
+def test_svg_raster_stays_within_max_pixels(url, max_pixels, expected_size):
+    engine = svg_engine(svg_request(url), MAX_PIXELS=max_pixels)
+
+    assert rasterize(engine).size == expected_size
+
+
+@pytest.mark.parametrize(
+    "width, height, url, expected_size",
+    [
+        (20000, 10, "/1000x1000/banner.svg", (32767, 16)),
+        (20000, 10, "/fit-in/1000x1000/banner.svg", (2000, 1)),
+        (33000, 10, "/100x100/banner.svg", (32767, 10)),
+        (33000, 10, "/0x0/banner.svg", (32767, 10)),
+        (1, 40000, "/100x100/banner.svg", (100, 100)),
+    ],
+)
+def test_svg_with_an_extreme_aspect_ratio_stays_drawable(
+    width, height, url, expected_size
+):
+    banner = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">'
+        b'<rect width="100%%" height="100%%" fill="#f00"/></svg>'
+        % (width, height)
+    )
+    engine = svg_engine(svg_request(url))
+
+    assert rasterize(engine, banner).size == expected_size
+
+
+def test_svg_without_a_request_is_drawn_at_the_document_size():
+    context = Context(
+        config=Config(SECURITY_KEY="ACME-SEC", ENGINE="thumbor.engines")
+    )
+
+    assert rasterize(BaseEngine(context)).size == (200, 100)
+
+
+def test_svg_loaded_by_another_engine_keeps_the_document_size():
+    engine = svg_engine(svg_request("/400x400/red-blue.svg"))
+    watermark_engine = BaseEngine(engine.context)
+
+    assert rasterize(watermark_engine).size == (200, 100)
+
+
+def test_svg_loaded_by_another_engine_leaves_the_request_alone():
+    request = svg_request("/10x10:110x60/400x400/red-blue.svg")
+    request.focal_points.append(FocalPoint.from_square(150, 0, 50, 100))
+    engine = svg_engine(request, MAX_WIDTH=100)
+    watermark_engine = BaseEngine(engine.context)
+
+    assert rasterize(watermark_engine).size == (100, 50)
+    assert crop_box(request) == (10, 10, 110, 60)
+    point = request.focal_points[0]
+    assert (point.x, point.y, point.width, point.height) == (175, 50, 50, 100)
+    assert (request.width, request.height) == (400, 400)
+
+
+@pytest.mark.parametrize(
+    "max_pixels, expected_size", [(None, (300, 200)), (10000, (121, 81))]
+)
+def test_svg_without_a_size_is_drawn_at_the_requested_box(
+    max_pixels, expected_size
+):
+    engine = svg_engine(
+        svg_request("/300x200/no-size.svg"), MAX_PIXELS=max_pixels
+    )
+
+    assert rasterize(engine, red_svg("")).size == expected_size
+
+
+@pytest.mark.parametrize(
+    "root, url",
+    [
+        ('width="0" height="50"', "/100x100/"),
+        ('width="nan" height="nan" viewBox="0 0 40 20"', "/100x100/"),
+        ('width="inf" height="inf" viewBox="0 0 40 20"', "/100x100/"),
+        ('width="1e400" height="20" viewBox="0 0 40 20"', "/100x100/"),
+        ('width="nan" height="20" viewBox="0 0 40 20"', "/100x100/"),
+        # sides outside the range that counts as a size
+        ('height="1e-300" viewBox="0 0 512 256"', "/100x100/"),
+        ('width="1e-320" height="100"', "/100x100/"),
+        ('width="100" height="1e-320"', "/100x100/"),
+        ('width="1e160" height="1e160"', "/fit-in/100x100/"),
+        ('width="1e149" height="1e151"', "/fit-in/100x100/"),
+    ],
+)
+def test_svg_with_an_unusable_size_is_drawn_at_the_requested_box(root, url):
+    engine = svg_engine(svg_request(f"{url}broken.svg"))
+
+    assert rasterize(engine, red_svg(root)).size == (100, 100)
+
+
+@pytest.mark.parametrize("url", ["/300x0/no-size.svg", "/0x200/no-size.svg"])
+def test_svg_without_a_size_needs_both_requested_sides(url):
+    engine = svg_engine(svg_request(url))
+    sizeless = red_svg("")
+
+    with pytest.raises(ValueError):
+        engine.convert_svg_to_png(sizeless)
+
+
+def test_svg_without_a_size_or_a_request_cannot_be_drawn():
+    context = Context(
+        config=Config(SECURITY_KEY="ACME-SEC", ENGINE="thumbor.engines")
+    )
+    engine = BaseEngine(context)
+    sizeless = red_svg("")
+
+    with pytest.raises(ValueError):
+        engine.convert_svg_to_png(sizeless)
+
+
+@pytest.mark.parametrize(
+    "root, url, expected_size",
+    [
+        ('height="64" viewBox="0 0 512 512"', "/fit-in/100x100/", (100, 100)),
+        ('width="64" viewBox="0 0 512 512"', "/fit-in/100x100/", (100, 100)),
+        (
+            'width="100%" height="64" viewBox="0 0 512 512"',
+            "/fit-in/100x100/",
+            (100, 100),
+        ),
+        ('height="64" viewBox="0 0 512 256"', "/fit-in/100x100/", (100, 50)),
+        ('height="64" viewBox="0 0 512 256"', "/", (128, 64)),
+        (
+            'height="64" viewBox="0 0 512 256"',
+            "/400x400/filters:no_upscale()/",
+            (128, 64),
+        ),
+    ],
+)
+def test_svg_with_one_declared_side_follows_the_viewbox_ratio(
+    root, url, expected_size
+):
+    engine = svg_engine(svg_request(f"{url}icon.svg"))
+
+    image = rasterize(engine, red_svg(root))
+
+    assert image.size == expected_size
+    assert image.getchannel("A").getbbox() == (0, 0, *expected_size)
+
+
+def test_svg_with_one_declared_side_keeps_its_ratio_in_another_engine():
+    engine = svg_engine(svg_request("/400x400/red-blue.svg"))
+    watermark_engine = BaseEngine(engine.context)
+
+    image = rasterize(
+        watermark_engine, red_svg('height="64" viewBox="0 0 512 256"')
+    )
+
+    assert image.size == (128, 64)
+    assert image.getchannel("A").getbbox() == (0, 0, 128, 64)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        'width="2in" height="1in"',
+        'width="20em" height="10em"',
+        'width="100mm" height="50mm"',
+        'width="100%" height="100%" viewBox="0 0 40 20"',
+        'viewBox="0 0 40 20"',
+    ],
+)
+@pytest.mark.parametrize("dpi", [72, 150])
+def test_svg_document_size_matches_what_cairosvg_draws(declaration, dpi):
+    document = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" {declaration}>'
+        '<rect width="100%" height="100%" fill="#f00"/></svg>'
+    ).encode()
+    drawn = Image.open(BytesIO(cairosvg.svg2png(bytestring=document, dpi=dpi)))
+
+    tree = thumbor.engines.svg_parser.Tree(bytestring=document)
+    width, height = svg_document_size(tree, dpi)
+    measured_size = (round(width), round(height))
+
+    assert measured_size == drawn.size
+
+
+@pytest.mark.parametrize(
+    "root, expected_size",
+    [
+        ('height="64" viewBox="0 0 512 256"', (128, 64)),
+        ('width="64" viewBox="0 0 512 256"', (64, 32)),
+        ('width="100%" height="64" viewBox="0 0 512 256"', (128, 64)),
+        ('width="64" height="64" viewBox="0 0 512 256"', (64, 64)),
+        # a viewBox without an area has no ratio to follow
+        ('height="64" viewBox="0 0 512 0"', (512, 64)),
+        ('width="64" viewBox="0 0 0 256"', (64, 256)),
+    ],
+)
+def test_svg_document_size_takes_a_missing_side_from_the_viewbox_ratio(
+    root, expected_size
+):
+    tree = thumbor.engines.svg_parser.Tree(bytestring=red_svg(root))
+
+    assert svg_document_size(tree, 150) == expected_size

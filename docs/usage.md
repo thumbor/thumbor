@@ -45,6 +45,10 @@ the reference pixel and the surrounding pixels is used. If the distance is
 within the tolerance they'll get trimmed. For a RGB image the tolerance would be
 within the range 0-442.
 
+An SVG source is drawn at the size the URL asks for and trimmed afterwards.
+What is left is not drawn again: it is resized as any raster would be, so a
+fit-in of a document with a border comes out smaller than the box.
+
 ### Manual Crop
 
 The manual crop is entirely optional. This is very useful for applications that
@@ -58,6 +62,14 @@ This crop is performed before the rest of the operations, so it can be used as a
 *prepare* step before resizing and smart-cropping. It is **very** useful when
 you just need to get that celebrity face on a big picture full of people, as an
 example.
+
+For an SVG source the two points are in the pixels of the size the document
+declares, whatever size the URL asks for. The whole document is drawn at the
+scale the cropped area needs and cropped afterwards, so a small area asked at a
+large size takes the time and memory of a drawing many times larger than the
+result. `MAX_WIDTH`, `MAX_HEIGHT` and `MAX_PIXELS` limit that drawing: an area
+that needs a larger one is drawn as large as they allow and resized as a raster
+from there.
 
 ### Fit in
 
@@ -95,6 +107,12 @@ would get an image of $300px$ x $225px$.
 For the image of $400px$ x $600px$, with a full fit-in of $300px$ x $200px$, we
 would get an image of $300px$ x $450px$.
 
+An SVG source is drawn at the size the fit-in asks for, even when that is
+larger than the size the document declares, since a vector has no pixels to
+enlarge. Add the `no_upscale()` filter to hold it at the declared size.
+`MAX_WIDTH`, `MAX_HEIGHT` and `MAX_PIXELS` limit the drawing, so a fit-in that
+needs a larger one comes out smaller than the box.
+
 % TODO: Add adaptive fit in information here
 
 ### Image Size
@@ -120,6 +138,14 @@ you an $800x300$ image.
 
 If you use $origxorig$, Thumbor will use the original size of the image and thus
 won't do any cropping or resizing.
+
+An SVG source is cropped and resized like a raster of the size the document
+declares, except that it is drawn sharp at the size the result needs. A side
+the root element leaves out, or gives as a percentage, follows the ratio of its
+`viewBox`, and when both sides are like that the size of the `viewBox` takes
+their place. A document with such a side and no `viewBox` has no size of its
+own: it is drawn at the size the URL asks for, and the request fails unless the
+URL gives the sides the document lacks.
 
 **The default value (in case it is omitted) for this option is to use
 proportional size (0) to the original image.**

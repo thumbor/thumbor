@@ -10,10 +10,15 @@
 # This is a base class, it makes sense to have many public methods and instance attributes
 # pylint: disable=attribute-defined-outside-init,too-many-public-methods,unused-argument,too-many-instance-attributes,broad-except
 
+import math
 import re
+from fractions import Fraction
+from io import BytesIO
+from types import SimpleNamespace
 from xml.etree.ElementTree import ParseError
 
 import piexif
+from PIL import Image
 
 from thumbor.engines.extensions.exif_orientation_editor import (
     ExifOrientationEditor,
@@ -22,16 +27,98 @@ from thumbor.utils import EXTENSION, logger
 
 try:
     import cairosvg
+    from cairosvg import helpers as svg_helpers
+    from cairosvg import parser as svg_parser
+    from cairosvg import surface as svg_surface
 except (ImportError, OSError) as error:
-    cairosvg = None
+    cairosvg = svg_helpers = svg_parser = svg_surface = None
     CAIROSVG_IMPORT_ERROR = error
 else:
     CAIROSVG_IMPORT_ERROR = None
 
 
 WEBP_SIDE_LIMIT = 16383
+CAIRO_SIDE_LIMIT = 32767
+
+# Beyond these a side can take the area, or the scale that makes it one
+# pixel, past what a float holds, so the document counts as one without a
+# size.
+SVG_MIN_SIDE = 1e-150
+SVG_MAX_SIDE = 1e150
 
 SVG_RE = re.compile(rb"<svg\b[^>]*?>", re.I)
+NO_UPSCALE_FILTER_RE = re.compile(r"(?:^|\):)no_upscale\(\)")
+
+
+def svg_document_size(tree, dpi):
+    """Size, in pixels at ``dpi``, of the document: the one CairoSVG draws
+    when no output size is requested, except that a root with a single
+    declared side takes the other from the viewBox ratio, where CairoSVG
+    takes the viewBox extent and letterboxes the drawing."""
+    viewport = SimpleNamespace(
+        dpi=dpi, context_width=None, context_height=None
+    )
+    viewport.font_size = svg_helpers.size(viewport, "12pt")
+    width, height, viewbox = svg_helpers.node_format(viewport, tree)
+    if viewbox and viewbox[2] > 0 and viewbox[3] > 0:
+        declared_width = svg_helpers.size(viewport, tree.get("width"), "x")
+        declared_height = svg_helpers.size(viewport, tree.get("height"), "y")
+        if declared_width and not declared_height:
+            height = declared_width * viewbox[3] / viewbox[2]
+        elif declared_height and not declared_width:
+            width = declared_height * viewbox[2] / viewbox[3]
+    return width, height
+
+
+def _scale_span(start, end, scale, limit):
+    # Rounding each edge would let the size change with the position of
+    # the span and drop one thinner than a pixel. The size is rounded on
+    # its own, as CairoSVG rounds the sides of the raster, and the span
+    # moves back when that takes it past the raster.
+    size = max(1, round((end - start) * scale))
+    scaled_start = min(round(start * scale), limit - size)
+    return scaled_start, scaled_start + size
+
+
+def _scale_whole(value, scale):
+    # A Fraction, since the focal() filter takes integers of any length
+    # and one too long to be a float cannot be multiplied by the scale.
+    return round(value * Fraction(scale))
+
+
+def _svg_raster_size(svg_width, svg_height, scale):
+    return round(svg_width * scale), round(svg_height * scale)
+
+
+def _svg_raster_pixels(svg_width, svg_height, scale):
+    width, height = _svg_raster_size(svg_width, svg_height, scale)
+    return width * height
+
+
+def _max_pixels(config):
+    max_pixels = config.MAX_PIXELS
+    if max_pixels is None:
+        return None
+    try:
+        if int(max_pixels):
+            return max_pixels
+    except (TypeError, ValueError):
+        pass
+    # The PIL engine leaves Pillow's own limit in place for zero and for
+    # values it cannot read.
+    return Image.MAX_IMAGE_PIXELS
+
+
+def _requested_pixels(dimension):
+    if isinstance(dimension, int) and dimension > 0:
+        return dimension
+    return None
+
+
+def _orientation_differs(source_width, source_height, width, height):
+    return (source_width < source_height and width > height) or (
+        source_width > source_height and width < height
+    )
 
 
 class EngineResult:
@@ -170,13 +257,21 @@ class BaseEngine:
             )
             return buffer
 
+        dpi = self.context.config.SVG_DPI
         try:
-            buffer = cairosvg.svg2png(  # pylint: disable=no-member
-                bytestring=buffer,
-                dpi=self.context.config.SVG_DPI,
-                output_width=self.context.request.width,
-                output_height=self.context.request.height,
+            tree = svg_parser.Tree(bytestring=buffer)
+            output_width, output_height = self._svg_output_size(
+                *svg_document_size(tree, dpi)
             )
+            output = BytesIO()
+            svg_surface.PNGSurface(
+                tree,
+                output,
+                dpi,
+                output_width=output_width,
+                output_height=output_height,
+            ).finish()
+            buffer = output.getvalue()
             mime = self.get_mimetype(buffer)
             self.extension = EXTENSION.get(mime, ".jpg")
         except ParseError:
@@ -187,6 +282,180 @@ class BaseEngine:
             self.extension = extension
 
         return buffer
+
+    def _svg_output_size(self, svg_width, svg_height):
+        if not (
+            SVG_MIN_SIDE < svg_width < SVG_MAX_SIDE
+            and SVG_MIN_SIDE < svg_height < SVG_MAX_SIDE
+        ):
+            return self._svg_request_box()
+
+        # The request describes the image being served, not auxiliary
+        # images such as a watermark loaded through the same context.
+        request = getattr(self.context, "request", None)
+        is_request_image = request is not None and self is getattr(
+            request, "engine", None
+        )
+        scale = 1
+        if is_request_image:
+            crop_box = self._svg_crop_box(svg_width, svg_height)
+            region_width, region_height = svg_width, svg_height
+            if crop_box:
+                region_width = crop_box[2] - crop_box[0]
+                region_height = crop_box[3] - crop_box[1]
+            # orig is the size of a raster once normalize() is done with
+            # it, which here is the size the limits let the document have.
+            limit = self._limit_svg_scale(1, svg_width, svg_height)
+            orig_size = (region_width * limit, region_height * limit)
+            scale = self._svg_request_scale(
+                region_width, region_height, orig_size
+            )
+        scale = self._limit_svg_scale(scale, svg_width, svg_height)
+        raster_size = _svg_raster_size(svg_width, svg_height, scale)
+        if not self._svg_raster_fits(*raster_size):
+            return self._svg_request_box()
+        if scale != 1 and is_request_image:
+            self._scale_svg_request(scale, orig_size, crop_box, raster_size)
+
+        # Both sides: CairoSVG derives a missing one from its own measure
+        # of the document, which is not svg_document_size() for every root.
+        return svg_width * scale, svg_height * scale
+
+    def _svg_raster_fits(self, width, height):
+        config = self.context.config
+        if max(width, height) > CAIRO_SIDE_LIMIT:
+            return False
+        if config.MAX_WIDTH and width > config.MAX_WIDTH:
+            return False
+        if config.MAX_HEIGHT and height > config.MAX_HEIGHT:
+            return False
+        max_pixels = _max_pixels(config)
+        return not max_pixels or width * height <= max_pixels
+
+    def _svg_request_box(self):
+        request = getattr(self.context, "request", None)
+        if request is None:
+            return None, None
+        width = _requested_pixels(request.width)
+        height = _requested_pixels(request.height)
+        if width and height:
+            scale = self._limit_svg_scale(1, width, height)
+            width, height = width * scale, height * scale
+        return width, height
+
+    def _svg_request_scale(self, region_width, region_height, orig_size):
+        request = self.context.request
+        target_width, target_height = self._svg_target_size(*orig_size)
+        ratios = (target_width / region_width, target_height / region_height)
+        fits_in = request.fit_in and not request.full
+        scale = min(ratios) if fits_in else max(ratios)
+        if self._no_upscale_requested():
+            scale = min(scale, 1)
+
+        return scale
+
+    def _no_upscale_requested(self):
+        filters = self.context.request.filters
+        if not isinstance(filters, str):
+            return False
+        if not NO_UPSCALE_FILTER_RE.search(filters):
+            return False
+        factory = getattr(self.context, "filters_factory", None)
+        return (
+            factory is not None and "no_upscale" in factory.filter_classes_map
+        )
+
+    def _svg_crop_box(self, svg_width, svg_height):
+        request = self.context.request
+        if not request.should_crop:
+            return None
+
+        def limit(dimension, maximum):
+            return min(max(dimension, 0), maximum)
+
+        crop = request.crop
+        left = limit(crop["left"], svg_width)
+        top = limit(crop["top"], svg_height)
+        right = limit(crop["right"], svg_width)
+        bottom = limit(crop["bottom"], svg_height)
+        if left >= right or top >= bottom:
+            return None
+
+        return left, top, right, bottom
+
+    def _svg_target_size(self, source_width, source_height):
+        request = self.context.request
+        width = source_width if request.width == "orig" else request.width
+        height = source_height if request.height == "orig" else request.height
+        if not width and not height:
+            return source_width, source_height
+        if not width:
+            width = source_width * height / source_height
+        if not height:
+            height = source_height * width / source_width
+
+        if (
+            request.fit_in
+            and request.adaptive
+            and _orientation_differs(
+                source_width, source_height, width, height
+            )
+        ):
+            width, height = height, width
+
+        return width, height
+
+    def _limit_svg_scale(self, scale, svg_width, svg_height):
+        # The raster exists before normalize() and Pillow can shrink or
+        # refuse it, and cairo refuses surfaces with a side above
+        # CAIRO_SIDE_LIMIT, so the scale is held to what all of them allow.
+        config = self.context.config
+        limits = [scale, CAIRO_SIDE_LIMIT / max(svg_width, svg_height)]
+        if config.MAX_WIDTH:
+            limits.append(config.MAX_WIDTH / svg_width)
+        if config.MAX_HEIGHT:
+            limits.append(config.MAX_HEIGHT / svg_height)
+        max_pixels = _max_pixels(config)
+        if max_pixels:
+            limits.append(math.sqrt(max_pixels / (svg_width * svg_height)))
+        scale = min(limits)
+        # CairoSVG rounds each side, which can overshoot MAX_PIXELS.
+        while (
+            max_pixels
+            and _svg_raster_pixels(svg_width, svg_height, scale) > max_pixels
+        ):
+            scale = (round(svg_width * scale) - 1) / svg_width
+
+        # CairoSVG rejects a raster whose side rounds to zero pixels.
+        return max(scale, 1 / min(svg_width, svg_height))
+
+    def _scale_svg_request(self, scale, orig_size, crop_box, raster_size):
+        request = self.context.request
+        # A side of zero pixels would read as one the URL left out.
+        if request.width == "orig":
+            request.width = max(1, round(orig_size[0]))
+        if request.height == "orig":
+            request.height = max(1, round(orig_size[1]))
+        crop = request.crop
+        if crop_box:
+            left, top, right, bottom = crop_box
+            crop["left"], crop["right"] = _scale_span(
+                left, right, scale, raster_size[0]
+            )
+            crop["top"], crop["bottom"] = _scale_span(
+                top, bottom, scale, raster_size[1]
+            )
+        else:
+            # With no area in the document, it has none in the raster.
+            crop.update(left=0, top=0, right=0, bottom=0)
+        # The weight stays as it is: it only counts against other focal
+        # points, and a scaled one is a fraction that comes back from the
+        # detector storage as zero.
+        for point in request.focal_points:
+            point.x = _scale_whole(point.x, scale)
+            point.y = _scale_whole(point.y, scale)
+            point.width = _scale_whole(point.width, scale)
+            point.height = _scale_whole(point.height, scale)
 
     def load(self, buffer, extension):
         self.extension = extension

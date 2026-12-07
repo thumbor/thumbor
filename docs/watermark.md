@@ -8,6 +8,11 @@ This filter adds a watermark to the image. It can be positioned inside the image
 with the alpha channel specified and optionally resized based on the image size
 by specifying the ratio (see {ref}`Resizing <watermark-resizing>`).
 
+An SVG watermark is drawn at the width and height the document declares before
+any resizing. The size the URL asks for the image does not change it, except
+for a document with a side left out and no `viewBox`, which is drawn at that
+size.
+
 ## Arguments
 
 - `imageUrl` - Watermark image URL. It is very important to understand that the

@@ -50,6 +50,11 @@ them, and return a list or tuple of frames for animated input so that
 for WebP input). Reuse `load()` unless your format requires a different loading
 lifecycle.
 
+An SVG is drawn at the size the request needs only by the engine the request
+holds as `context.request.engine`. Any other instance, including one your
+engine hands `load()` to, draws the document at its own size and leaves the
+cropping and resizing to the raster operations.
+
 A production engine must also implement the operations used by the filters and
 features it supports. These can include `gen_image`, `rotate`,
 `image_data_as_rgb`, `get_image_data`, `set_image_data`, `get_image_mode`,
