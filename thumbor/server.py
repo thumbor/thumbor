@@ -49,10 +49,41 @@ def get_config(config_path, use_environment=False):
     if use_environment:
         Config.allow_environment_variables()
 
-    lookup_paths = [os.curdir, expanduser("~"), "/etc/", dirname(__file__)]
+    lookup_paths = [*get_config_directories(), dirname(__file__)]
 
     return Config.load(
         config_path, conf_name="thumbor.conf", lookup_paths=lookup_paths
+    )
+
+
+def get_config_directories():
+    return ["/etc/", expanduser("~"), os.curdir]
+
+
+def find_config_files():
+    found = {}
+    for directory in get_config_directories():
+        path = os.path.abspath(os.path.join(directory, "thumbor.conf"))
+        if os.path.exists(path):
+            # Started from the home directory, thumbor reaches one file twice.
+            found.setdefault(os.path.realpath(path), path)
+
+    return list(found.values())
+
+
+def get_ignored_config_warning(config_path):
+    if config_path is not None:
+        return None
+
+    files = find_config_files()
+    if len(files) < 2:
+        return None
+
+    return (
+        f"Using {files[0]} and ignoring {', '.join(files[1:])}: thumbor.conf "
+        "is looked up in /etc, the home directory and the working directory, "
+        "in this order, and only the first one found is loaded. Pass -c or "
+        "--conf to load a specific file."
     )
 
 
@@ -186,6 +217,12 @@ def main(arguments=None):
         server_parameters.config_path, server_parameters.use_environment
     )
     configure_log(config, server_parameters.log_level.upper())
+
+    ignored_config_warning = get_ignored_config_warning(
+        server_parameters.config_path
+    )
+    if ignored_config_warning:
+        logging.warning(ignored_config_warning)
 
     validate_config(config, server_parameters)
 
