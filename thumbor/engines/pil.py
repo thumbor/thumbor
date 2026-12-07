@@ -79,12 +79,29 @@ DECOMPRESSION_BOMB_EXCEPTIONS = (Image.DecompressionBombWarning,) + (
 )
 
 
-def _gif_transparency_indexes(data):
-    indexes = []
+def _gif_color_table_size(packed):
+    return 3 << ((packed & 7) + 1) if packed & 0x80 else 0
+
+
+def _gif_word(data, offset):
+    return int.from_bytes(data[offset : offset + 2], "little")
+
+
+def _gif_frame_corner(data, position):
+    left, top, width, height = (
+        _gif_word(data, offset) for offset in range(position, position + 8, 2)
+    )
+    # No logical screen holds a frame that ends past 65535, so Pillow still
+    # grows its canvas for it, and Pillow 10.4 only keeps the frames it
+    # decodes after that with its default strategy
+    if max(left + width, top + height) > 0xFFFF:
+        raise ValueError("GIF frame past any logical screen")
+    return left + width, top + height
+
+
+def _gif_frame_headers(data):
     pending = None
-    position = 13
-    if data[10] & 0x80:
-        position += 3 << ((data[10] & 7) + 1)
+    position = 13 + _gif_color_table_size(data[10])
     while data[position] != 0x3B:
         block = data[position]
         position += 1
@@ -96,19 +113,18 @@ def _gif_transparency_indexes(data):
                     data[position + 4] if data[position + 1] & 1 else None
                 )
         elif block == 0x2C:
-            indexes.append(pending)
+            yield _gif_frame_corner(data, position), pending
             pending = None
-            packed = data[position + 8]
-            position += 9
-            if packed & 0x80:
-                position += 3 << ((packed & 7) + 1)
-            position += 1
+            position += 10 + _gif_color_table_size(data[position + 8])
         else:
             raise ValueError(f"unexpected GIF block {block:#04x}")
         while data[position]:
             position += data[position] + 1
         position += 1
-    return indexes
+
+
+def _gif_transparency_indexes(data):
+    return [index for _, index in _gif_frame_headers(data)]
 
 
 def _gif_frames_share_transparency(data):
@@ -117,6 +133,22 @@ def _gif_frames_share_transparency(data):
     except (IndexError, ValueError):
         return False
     return first is None or all(index == first for index in rest)
+
+
+def _gif_on_a_screen_for_every_frame(data):
+    # Pillow grows its canvas when a frame leaves the logical screen, and
+    # what it decoded suffers: from 11.0 to 13.0 the canvas loses its
+    # transparency when the frame that grows it has no transparent index,
+    # and 10.4 loses the palette frames decoded after it. On a screen that
+    # holds every frame there is nothing to grow.
+    try:
+        width, height = _gif_word(data, 6), _gif_word(data, 8)
+        for (right, bottom), _ in _gif_frame_headers(data):
+            width, height = max(width, right), max(height, bottom)
+    except (IndexError, ValueError):
+        return data
+    screen = width.to_bytes(2, "little") + height.to_bytes(2, "little")
+    return data if screen == data[6:10] else data[:6] + screen + data[10:]
 
 
 @contextmanager
@@ -253,15 +285,7 @@ class Engine(BaseEngine):
             self.context.config.ALLOW_ANIMATED_GIFS
             and self.extension == ".gif"
         ):
-            frames = []
-
-            with _gif_palette_frames(buffer):
-                for frame in ImageSequence.Iterator(img):
-                    # A frame with its own palette decodes as RGB, and
-                    # convert("P") would dither it to the web palette
-                    frames.append(
-                        frame.convert("P", palette=Image.Palette.ADAPTIVE)
-                    )
+            frames = self._gif_frames(img, buffer)
             img.seek(0)
             self.frame_count = len(frames)
             self.frame_durations = [
@@ -271,6 +295,27 @@ class Engine(BaseEngine):
             return frames
 
         return img
+
+    @staticmethod
+    def _gif_frames(img, data):
+        # Chromium draws the frames on the logical screen, enlarged to the
+        # first frame when that one leaves it, and clips the others
+        size = img.size
+        enlarged = _gif_on_a_screen_for_every_frame(data)
+        if enlarged is not data:
+            img = Image.open(BytesIO(enlarged))
+        frames = []
+        with _gif_palette_frames(data):
+            for frame in ImageSequence.Iterator(img):
+                if frame.size != size:
+                    frame = frame.crop((0, 0, *size))
+                # A frame with its own palette decodes as RGB, and
+                # convert("P") would dither it to the web palette
+                frames.append(
+                    frame.convert("P", palette=Image.Palette.ADAPTIVE)
+                )
+
+        return frames
 
     def _can_animate_webp(self, img):
         if not (
