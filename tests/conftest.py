@@ -74,6 +74,7 @@ Verifying security...
 
 ❎ Using default security key.
 ❎ Allowing unsafe URLs.
+❎ Upload API without authentication.
 
 😞 Oh no! We found some things that could improve... 😞
 
@@ -85,6 +86,14 @@ Verifying security...
     Error Description:
         You should specify a unique security key for thumbor or use a command line param to specify a security key.
         For more information visit https://thumbor.readthedocs.io/en/latest/running.html
+
+* Security
+    Error Message:
+        The upload API is enabled without authentication.
+
+    Error Description:
+        Any client that reaches thumbor can upload images. Set UPLOAD_AUTH_REQUIRED and UPLOAD_AUTH_TOKENS to require a bearer token.
+        For more information visit https://thumbor.readthedocs.io/en/latest/how_to_upload_images.html
 
 ⛔Errors⛔
 * thumbor.storages.file_storagee

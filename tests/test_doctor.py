@@ -12,7 +12,13 @@ from unittest import mock
 
 import pytest
 
-from thumbor.doctor import check_modules, format_error, run_doctor
+from thumbor.config import Config
+from thumbor.doctor import (
+    check_modules,
+    check_security,
+    format_error,
+    run_doctor,
+)
 
 
 @pytest.mark.parametrize("module_name", ["pycurl", "cairosvg"])
@@ -103,3 +109,31 @@ def test_get_doctor_output_no_config(capsys, doctor_output_no_config):
         exit_with_error=False,
     )
     assert capsys.readouterr().out == doctor_output_no_config
+
+
+@pytest.mark.parametrize(
+    "upload_enabled,auth_required,warned",
+    [
+        (True, False, True),
+        (True, True, False),
+        (False, False, False),
+    ],
+)
+def test_warns_about_uploads_without_authentication(
+    capsys, upload_enabled, auth_required, warned
+):
+    cfg = Config(
+        SECURITY_KEY="something",
+        ALLOW_UNSAFE_URL=False,
+        UPLOAD_ENABLED=upload_enabled,
+        UPLOAD_AUTH_REQUIRED=auth_required,
+    )
+
+    errors, warnings = check_security(cfg)
+
+    assert not errors
+    assert len(warnings) == int(warned)
+    output = capsys.readouterr().out
+    assert ("Upload API without authentication." in output) is warned
+    if warned:
+        assert "UPLOAD_AUTH_REQUIRED and UPLOAD_AUTH_TOKENS" in warnings[0]
