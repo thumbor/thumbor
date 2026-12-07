@@ -1032,6 +1032,18 @@ def test_animated_gif_load_restores_the_pillow_loading_strategy():
     assert GifImagePlugin.LOADING_STRATEGY is previous
 
 
+def test_webp_keep_quality_uses_the_pillow_default():
+    engine = Engine(PilEngineTestCase().get_context())
+    with open(join(STORAGE_PATH, "image.jpg"), "rb") as image_file:
+        engine.load(image_file.read(), ".jpg")
+
+    kept = engine.read(".webp", "keep")
+
+    with Image.open(BytesIO(kept)) as img:
+        assert img.format == "WEBP"
+    assert kept == engine.read(".webp", 80)
+
+
 @skip_unless_avif_encoder("svt")
 @pytest.mark.parametrize(
     "image_basename", ("20x20.jpg", "Christophe_Henner_-_June_2016.jpg")

@@ -220,3 +220,11 @@ def test_webp_frame_list_is_gated_only_by_allow_animated_webp(
     with patch.object(Engine, "create_image", return_value=frames):
         engine.load(b"", ".webp")
     assert engine.is_multiple() is wrapped
+
+
+def test_webp_keep_quality_writes_every_frame():
+    engine = load_engine(animation_bytes())
+
+    with Image.open(BytesIO(engine.read(quality="keep"))) as image:
+        assert image.format == "WEBP"
+        assert image.n_frames == 3
