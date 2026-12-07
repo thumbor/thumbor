@@ -11,10 +11,12 @@ import os
 import subprocess
 import tempfile
 from shutil import which
+from unittest import mock
 
 import pytest
 from tornado.testing import gen_test
 
+import thumbor.engines.pil
 from tests.handlers.test_base_handler import (
     EXIFTOOL_AVAILABLE,
     JPEGTRAN_AVAILABLE,
@@ -96,3 +98,34 @@ class ImageOperationsWithJpegtranTestCase(BaseImagingTestCase):
         await self.async_fetch("/unsafe/meta/800x400/image.jpg")
         response = await self.async_fetch("/unsafe/meta/800x400/image.jpg")
         assert response.code == 200
+
+
+@pytest.mark.skipif(not JPEGTRAN_AVAILABLE, reason="jpegtran is not installed")
+class JpegtranWithoutTheRequestedEncoderTestCase(BaseImagingTestCase):
+    def get_context(self):
+        cfg = Config(SECURITY_KEY="ACME-SEC")
+        cfg.LOADER = "thumbor.loaders.file_loader"
+        cfg.FILE_LOADER_ROOT_PATH = self.loader_path
+        cfg.JPEGTRAN_PATH = which("jpegtran")
+        cfg.OPTIMIZERS = [
+            "thumbor.optimizers.jpegtran",
+        ]
+
+        importer = Importer(cfg)
+        importer.import_modules()
+        server = ServerParameters(
+            8889, "localhost", "thumbor.conf", None, "info", None
+        )
+        server.security_key = "ACME-SEC"
+        return Context(server, cfg, importer)
+
+    @gen_test
+    async def test_should_optimize_the_jpeg_written_instead(self):
+        with mock.patch.object(thumbor.engines.pil, "HAVE_AVIF", False):
+            fallback = await self.async_fetch(
+                "/unsafe/filters:format(avif)/no_face.jpg"
+            )
+        response = await self.async_fetch("/unsafe/no_face.jpg")
+
+        assert fallback.code == 200
+        assert fallback.body == response.body

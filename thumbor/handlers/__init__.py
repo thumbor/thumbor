@@ -779,11 +779,27 @@ class BaseHandler(tornado.web.RequestHandler):
             )
 
         if not context.request.meta:
-            results = self.optimize(context, image_extension, results)
+            results = self.optimize(
+                context,
+                self._written_extension(image_extension, results),
+                results,
+            )
             # An optimizer might have modified the image format.
             content_type = BaseEngine.get_mimetype(results)
 
         return results, content_type
+
+    @staticmethod
+    def _written_extension(image_extension, results):
+        # The engine may write a format other than the requested one (a
+        # missing encoder, a TIFF source, the gifsicle engine), and
+        # optimizers pick their work by the extension
+        mimetype = BaseEngine.get_mimetype(results)
+
+        if mimetype == CONTENT_TYPE.get(image_extension):
+            return image_extension
+
+        return EXTENSION.get(mimetype, image_extension)
 
     async def _process_result_from_storage(self, result):
         if self.context.config.SEND_IF_MODIFIED_LAST_MODIFIED_HEADERS:

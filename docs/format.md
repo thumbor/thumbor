@@ -11,6 +11,12 @@ This filter specifies the output format of the image. The output must be one of:
 
 - `image-format` - The output format of the resulting image.
 
+"avif" and "heic" (also accepted as "heif") need optional encoders: a Pillow
+build with AVIF support or the `pillow-avif-plugin` package for "avif", and the
+`pillow-heif` package for "heic". Without the encoder the Pillow engine logs a
+warning and writes the image in its source format instead (PNG for a TIFF or
+SVG source).
+
 ## Example
 
 ```
