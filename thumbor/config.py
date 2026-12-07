@@ -130,7 +130,9 @@ Config.define(
     "WEBP_QUALITY",
     None,
     "Quality index used for generated WebP images. If not set (None) the same level of "
-    "JPEG quality will be used. If 100 the `lossless` flag will be used.",
+    "JPEG quality will be used. If 100 the `lossless` flag will be used. If not set "
+    "and QUALITY is `keep`, which only JPEG images support, the Pillow engine writes "
+    "WebP images at Pillow's default quality (80).",
     "Imaging",
 )
 

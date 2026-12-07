@@ -109,6 +109,26 @@ class ImagingOperationsTestCase(BaseImagingTestCase):
         assert_similar_to(response.body, default_image())
 
     @gen_test
+    async def test_can_get_webp_when_quality_is_keep(self):
+        response = await self.async_fetch(
+            "/unsafe/filters:format(webp)/image.jpg"
+        )
+
+        assert response.code == 200
+        assert response.headers["Content-Type"] == "image/webp"
+
+    @gen_test
+    async def test_can_get_auto_webp_when_quality_is_keep(self):
+        self.context.config.AUTO_WEBP = True
+
+        response = await self.async_fetch(
+            "/unsafe/image.jpg", headers={"Accept": "image/webp,*/*"}
+        )
+
+        assert response.code == 200
+        assert response.headers["Content-Type"] == "image/webp"
+
+    @gen_test
     async def test_get_unknown_image_returns_not_found(self):
         response = await self.async_fetch("/unsafe/smart/imag")
         assert response.code == 404
