@@ -9,6 +9,8 @@
 
 # pylint: disable=unsupported-membership-test,too-many-lines
 
+import logging
+import struct
 from io import BytesIO
 from os.path import abspath, dirname, join
 from random import Random
@@ -16,10 +18,20 @@ from unittest import TestCase, mock
 
 import piexif
 import pytest
-from PIL import GifImagePlugin, Image, ImageChops, ImageDraw, ImageSequence
+from PIL import (
+    ExifTags,
+    GifImagePlugin,
+    Image,
+    ImageChops,
+    ImageDraw,
+    ImageOps,
+    ImageSequence,
+    PngImagePlugin,
+)
 
 from tests.base import (
     AVIF_AVAILABLE,
+    HEIF_AVAILABLE,
     skip_unless_avif,
     skip_unless_avif_encoder,
     skip_unless_heif,
@@ -30,6 +42,8 @@ from thumbor.engines.pil import (
     KEEP_EXIF_COPYRIGHT_TAGS,
     Engine,
     _gif_frames_share_transparency,
+    _with_exif_header,
+    _without_exif_header,
 )
 
 FIXTURES_PATH = abspath(join(dirname(__file__), "../fixtures/"))
@@ -1252,3 +1266,268 @@ def test_animated_gif_frames_that_never_clear_keep_their_disposal():
         ]
     assert disposals == [0] * len(frames)
     assert _frame_alphas(result) == _frame_alphas(source)
+
+
+EXIF_SOURCES = ["JPEG", "PNG", "WEBP"] + (["AVIF"] if AVIF_AVAILABLE else [])
+EXIF_OUTPUTS = [".jpg", ".png", ".webp"] + (
+    [".avif"] if AVIF_AVAILABLE else []
+)
+
+
+def _source_with_exif(image_format, **options):
+    image = Image.new("RGB", (60, 40), "red")
+    image.paste("blue", (0, 0, 30, 40))
+    exif = Image.Exif()
+    exif[ExifTags.Base.Orientation] = 6
+    exif[ExifTags.Base.Make] = "thumbor"
+
+    with BytesIO() as buffer:
+        image.save(
+            buffer, image_format, exif=exif.tobytes(), quality=100, **options
+        )
+        return buffer.getvalue()
+
+
+def _engine_with_exif(image_format, **settings):
+    config = Config(SECURITY_KEY="ACME-SEC", **settings)
+    engine = Engine(Context(config=config))
+    engine.load(_source_with_exif(image_format), None)
+
+    return engine
+
+
+@pytest.mark.parametrize("image_format", EXIF_SOURCES)
+def test_reorientate_reads_the_exif_of_the_source(image_format, caplog):
+    source = _source_with_exif(image_format)
+    with Image.open(BytesIO(source)) as image:
+        expected = ImageOps.exif_transpose(image).convert("RGB")
+    engine = _engine_with_exif(image_format)
+
+    with caplog.at_level(logging.ERROR, logger="thumbor"):
+        assert engine.get_orientation() == 6
+        engine.reorientate()
+
+    assert engine.size == (40, 60)
+    assert engine.get_orientation() == 1
+    assert caplog.records == []
+
+    assert engine.image.convert("RGB").tobytes() == expected.tobytes()
+
+
+@skip_unless_heif
+@pytest.mark.parametrize("image_format", EXIF_SOURCES)
+def test_reorientated_pixels_are_not_turned_again_in_heif(image_format):
+    engine = _engine_with_exif(image_format)
+    engine.reorientate()
+
+    with Image.open(BytesIO(engine.read(".heic", 80))) as result:
+        assert result.size == (40, 60)
+        assert result.getexif().get(ExifTags.Base.Orientation, 1) == 1
+
+
+XMP = (
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    '<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/"'
+    ' xmlns:dc="http://purl.org/dc/elements/1.1/" dc:title="thumbor"{}'
+    "</rdf:RDF></x:xmpmeta>"
+)
+
+
+def _xmp_option(image_format, xmp):
+    if image_format != "PNG":
+        return {"xmp": xmp.encode()}
+
+    text = PngImagePlugin.PngInfo()
+    text.add_itxt("XML:com.adobe.xmp", xmp)
+
+    return {"pnginfo": text}
+
+
+@skip_unless_heif
+@pytest.mark.parametrize("image_format", ["JPEG", "PNG", "WEBP"])
+@pytest.mark.parametrize(
+    "orientation",
+    [
+        ' tiff:Orientation="6"/>',
+        "><tiff:Orientation>6</tiff:Orientation></rdf:Description>",
+    ],
+    ids=["attribute", "element"],
+)
+def test_reorientated_pixels_are_not_turned_again_by_the_xmp(
+    image_format, orientation
+):
+    options = _xmp_option(image_format, XMP.format(orientation))
+    config = Config(SECURITY_KEY="ACME-SEC")
+    engine = Engine(Context(config=config))
+    engine.load(_source_with_exif(image_format, **options), None)
+    engine.reorientate()
+
+    packets = [
+        engine.image.info[name]
+        for name in ("xmp", "XML:com.adobe.xmp")
+        if name in engine.image.info
+    ]
+    assert packets
+    for packet in packets:
+        if isinstance(packet, bytes):
+            packet = packet.decode()
+        assert "tiff:Orientation" not in packet
+        assert 'dc:title="thumbor"' in packet
+
+    with Image.open(BytesIO(engine.read(".heic", 80))) as result:
+        assert result.size == (40, 60)
+
+
+def test_reorientate_adds_no_exif_to_an_image_that_carries_none():
+    engine = _engine_with_exif("JPEG")
+    del engine.image.info["exif"]
+    engine.reorientate()
+
+    assert engine.size == (40, 60)
+    assert "exif" not in engine.image.info
+
+
+@pytest.mark.parametrize("image_format", EXIF_SOURCES)
+@pytest.mark.parametrize("extension", EXIF_OUTPUTS)
+def test_preserved_exif_reaches_the_output(image_format, extension):
+    engine = _engine_with_exif(image_format, PRESERVE_EXIF_INFO=True)
+
+    with Image.open(BytesIO(engine.read(extension, 80))) as result:
+        exif = result.getexif()
+
+    assert exif[ExifTags.Base.Make] == "thumbor"
+    assert exif[ExifTags.Base.Orientation] == 6
+
+
+BARE_EXIF_SOURCES = (
+    ["WEBP"]
+    + (["AVIF"] if AVIF_AVAILABLE else [])
+    + (["HEIF"] if HEIF_AVAILABLE else [])
+)
+
+
+@pytest.mark.parametrize("image_format", BARE_EXIF_SOURCES)
+def test_exif_stored_without_the_header_reaches_a_jpeg(image_format):
+    exif = Image.Exif()
+    exif[ExifTags.Base.Make] = "thumbor"
+    bare_exif = exif.tobytes().removeprefix(b"Exif\x00\x00")
+
+    with BytesIO() as buffer:
+        image = Image.new("RGB", (60, 40), "red")
+        image.save(buffer, image_format, exif=bare_exif)
+        source = buffer.getvalue()
+
+    with Image.open(BytesIO(source)) as image:
+        assert image.info["exif"].startswith((b"II", b"MM"))
+
+    config = Config(SECURITY_KEY="ACME-SEC", PRESERVE_EXIF_INFO=True)
+    engine = Engine(Context(config=config))
+    engine.load(source, None)
+
+    with Image.open(BytesIO(engine.read(".jpg", 80))) as result:
+        assert result.getexif()[ExifTags.Base.Make] == "thumbor"
+
+
+def test_exif_kept_whole_for_its_copyright_reaches_a_jpeg():
+    # piexif cannot parse this EXIF, so the copyright option keeps all of it
+    with Image.open(join(STORAGE_PATH, "broken-exif-tag.jpg")) as image:
+        exif = image.info["exif"]
+
+    with BytesIO() as buffer:
+        image = Image.new("RGB", (60, 40), "red")
+        image.save(buffer, "WEBP", exif=exif.removeprefix(b"Exif\x00\x00"))
+        source = buffer.getvalue()
+
+    config = Config(SECURITY_KEY="ACME-SEC", PRESERVE_EXIF_COPYRIGHT_INFO=True)
+    engine = Engine(Context(config=config))
+    engine.load(source, None)
+
+    with Image.open(BytesIO(engine.read(".jpg", 80))) as result:
+        assert result.info["exif"] == exif
+
+
+def _png_with_text_exif(chunk, after_image_data):
+    text = PngImagePlugin.PngInfo()
+    if chunk == "iTXt":
+        text.add_itxt("exif", "not exif")
+    else:
+        text.add_text("exif", "not exif", zip=True)
+
+    with BytesIO() as buffer:
+        Image.new("RGB", (60, 40), "red").save(buffer, "PNG", pnginfo=text)
+        source = buffer.getvalue()
+
+    if after_image_data:
+        start = source.index(chunk.encode()) - 4
+        (length,) = struct.unpack(">I", source[start : start + 4])
+        end = start + length + 12
+        image_end = source.index(b"IEND") - 4
+        source = (
+            source[:start]
+            + source[end:image_end]
+            + source[start:end]
+            + source[image_end:]
+        )
+
+    return source
+
+
+@pytest.mark.parametrize("extension", [".png", ".jpg", ".webp"])
+@pytest.mark.parametrize(
+    "option", ["PRESERVE_EXIF_INFO", "PRESERVE_EXIF_COPYRIGHT_INFO"]
+)
+@pytest.mark.parametrize("after_image_data", [False, True])
+@pytest.mark.parametrize("chunk", ["iTXt", "zTXt"])
+def test_exif_that_comes_as_text_is_ignored(
+    chunk, after_image_data, option, extension
+):
+    source = _png_with_text_exif(chunk, after_image_data)
+
+    with Image.open(BytesIO(source)) as image:
+        assert ("exif" in image.info) is not after_image_data
+        image.load()
+        assert isinstance(image.info["exif"], str)
+
+    config = Config(SECURITY_KEY="ACME-SEC", **{option: True})
+    engine = Engine(Context(config=config))
+    engine.load(source, None)
+    # Loads the pixels, and with them a chunk that follows the image data
+    engine.resize(30, 20)
+
+    assert engine.exif is None
+
+    with Image.open(BytesIO(engine.read(extension, 80))) as result:
+        assert result.size == (30, 20)
+        assert "exif" not in result.info
+
+
+@pytest.mark.parametrize(
+    "exif, expected",
+    [
+        (None, None),
+        ("text", None),
+        (b"", b""),
+        (b"MM\x00*tiff", b"Exif\x00\x00MM\x00*tiff"),
+        (b"II*\x00tiff", b"Exif\x00\x00II*\x00tiff"),
+        (b"MM*\x00tiff", b"Exif\x00\x00MM*\x00tiff"),
+        (b"Exif\x00\x00MM\x00*tiff", b"Exif\x00\x00MM\x00*tiff"),
+        (b"something else", b"something else"),
+    ],
+)
+def test_adds_the_exif_header_to_a_bare_tiff_block(exif, expected):
+    assert _with_exif_header(exif) == expected
+
+
+@pytest.mark.parametrize(
+    "exif, expected",
+    [
+        (None, None),
+        (b"", b""),
+        (b"Exif\x00\x00MM\x00*tiff", b"MM\x00*tiff"),
+        (b"MM\x00*tiff", b"MM\x00*tiff"),
+        (b"something else", b"something else"),
+    ],
+)
+def test_strips_the_exif_header(exif, expected):
+    assert _without_exif_header(exif) == expected
