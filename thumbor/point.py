@@ -30,12 +30,14 @@ class FocalPoint:
 
     @classmethod
     def from_dict(cls, values):
+        # Detector data stored before focal() sorted its corners can hold a
+        # reversed area, with a negative width, height or weight
         return cls(
             x=int(values["x"]),
             y=int(values["y"]),
-            weight=int(values["z"]),
-            width=int(values.get("width", 1)),
-            height=int(values.get("height", 1)),
+            weight=abs(int(values["z"])),
+            width=abs(int(values.get("width", 1))),
+            height=abs(int(values.get("height", 1))),
             origin=values.get("origin", "alignment"),
         )
 
