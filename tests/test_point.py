@@ -54,6 +54,28 @@ class FocalPointTestCase(TestCase):
             "height": 1,
         }
 
+    def test_new_point_from_dict_reads_a_reversed_area_as_positive(self):
+        for width, height in ((-50, 100), (50, -100), (-50, -100)):
+            with self.subTest(width=width, height=height):
+                point = FocalPoint.from_dict(
+                    {
+                        "x": 525,
+                        "y": 150,
+                        "z": width * height,
+                        "width": width,
+                        "height": height,
+                        "origin": "Explicit",
+                    }
+                )
+                assert point.to_dict() == {
+                    "x": 525,
+                    "y": 150,
+                    "z": 5000,
+                    "width": 50,
+                    "height": 100,
+                    "origin": "Explicit",
+                }
+
     def test_new_point_square_point(self):
         point = FocalPoint.from_square(x=350, y=50, width=110, height=110)
         assert point.x == 405

@@ -9,7 +9,10 @@ This filter adds a focal point, which is used in later transforms.
 ## Arguments
 
 - `left, top, right, bottom`: All mandatory arguments in the
-  `<left>x<top>:<right>x<bottom>` format.
+  `<left>x<top>:<right>x<bottom>` format. Any two opposite corners give
+  the same area: `focal(279x208:146x156)` and `focal(279x156:146x208)` are
+  the same as `focal(146x156:279x208)`. An area with no width or no height
+  is ignored.
 
 ## Example
 
