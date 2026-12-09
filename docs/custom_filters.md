@@ -60,9 +60,13 @@ indexes the classes by filter name, so when two modules define the same filter
 name the last entry wins. List order does not affect execution order. Filters
 are grouped by their `phase` (pre-load, after-load or the default
 post-transform), each group runs at its own point of the pipeline, and filters
-in the same group run in the order they appear in the request URL. A module
-that raises `ImportError` is logged as a warning and skipped. Any other error
-while importing it, or a module without a `Filter` class, stops startup.
+in the same group run in the order they appear in the request URL. Pre-load
+filters run before the result storage is read, so they also run when a stored
+result is served. When one of them changes `self.context.request.image_url`,
+the new value goes through the loader's `validate()` and the blacklist, and
+the request answers 400 if either refuses it. A module that raises
+`ImportError` is logged as a warning and skipped. Any other error while
+importing it, or a module without a `Filter` class, stops startup.
 
 ## Available Filter Argument Types
 
