@@ -31,6 +31,13 @@ Thumbor will use as original the following image URL:
 https://github.com/thumbor/thumbor/raw/master/example.jpg
 ```
 
+thumbor then loads that image itself, so it goes through the same checks as
+any image in a URL: when `ALLOWED_SOURCES` does not allow it, or the blacklist
+has it, the request answers 400. The URL as given is checked before the filter
+runs, so `ALLOWED_SOURCES` has to allow the host of the thumbor in it as well,
+`localhost` in the URL above. A manual crop with no area, such as
+`/480x260:240x220/`, adds no focal point, since thumbor ignores that crop.
+
 ## Example
 
 Original Image:
