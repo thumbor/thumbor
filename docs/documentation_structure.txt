@@ -59,6 +59,7 @@ Index (* About)
         * Strip exif
         * Strip icc
         * Watermark
+        * Zoom
     Releases
         * 3.0.0 release changes
         * Release notes

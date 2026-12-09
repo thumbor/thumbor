@@ -83,6 +83,7 @@ class ConfigValuesTestCase(TestCase):
                     "thumbor.filters.upscale",
                     "thumbor.filters.proportion",
                     "thumbor.filters.stretch",
+                    "thumbor.filters.zoom",
                 ],
             ),
         )

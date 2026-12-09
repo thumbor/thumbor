@@ -315,6 +315,7 @@ class RequestParametersTestCase(TestCase):
         assert params.accepts_jpeg is False
         assert params.max_bytes is None
         assert params.max_age is None
+        assert params.zoom == 0.0
 
     @staticmethod
     def test_can_get_params_with_trim():
