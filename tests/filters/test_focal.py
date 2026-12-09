@@ -26,6 +26,44 @@ class FocalFilterTestCase(FilterTestCase):
         assert self.context.request.focal_points[0].x == 212
 
     @gen_test
+    async def test_focal_filter_takes_the_corners_in_any_order(self):
+        for corners in (
+            "146x156:279x208",
+            "279x208:146x156",
+            "279x156:146x208",
+            "146x208:279x156",
+        ):
+            with self.subTest(corners=corners):
+                await self.get_filtered(
+                    "source.jpg", "thumbor.filters.focal", f"focal({corners})"
+                )
+
+                points = [
+                    point.to_dict()
+                    for point in self.context.request.focal_points
+                ]
+                assert points == [
+                    {
+                        "x": 212,
+                        "y": 182,
+                        "z": 133 * 52,
+                        "height": 52,
+                        "width": 133,
+                        "origin": "Explicit",
+                    }
+                ]
+
+    @gen_test
+    async def test_focal_filter_ignores_an_area_with_no_size(self):
+        for corners in ("146x156:146x208", "146x156:279x156"):
+            with self.subTest(corners=corners):
+                await self.get_filtered(
+                    "source.jpg", "thumbor.filters.focal", f"focal({corners})"
+                )
+
+                assert not self.context.request.focal_points
+
+    @gen_test
     async def test_focal_filter_no_change(self):
         image = await self.get_filtered(
             "source.jpg",

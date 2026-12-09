@@ -24,12 +24,8 @@ class Filter(BaseFilter):
 
         if parsed:
             left, top, right, bottom = parsed.groups()
-            left, top, right, bottom = (
-                int(left),
-                int(top),
-                int(right),
-                int(bottom),
-            )
+            left, right = sorted((int(left), int(right)))
+            top, bottom = sorted((int(top), int(bottom)))
             width = right - left
             height = bottom - top
 
