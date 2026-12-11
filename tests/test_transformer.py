@@ -17,6 +17,7 @@ from tests.base import TestCase
 from tests.fixtures.transformer_test_data import (
     FIT_IN_CROP_DATA,
     TESTITEMS,
+    MockEngine,
     MockErrorSyncDetector,
     MockSyncDetector,
     TestData,
@@ -24,6 +25,7 @@ from tests.fixtures.transformer_test_data import (
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
 from thumbor.importer import Importer
+from thumbor.point import FocalPoint
 from thumbor.transformer import Transformer
 
 
@@ -367,3 +369,460 @@ class TransformerTestCase(TestCase):
         await trans.transform()
 
         assert dimensions == (600, 400)
+
+
+class CroppingMockEngine(MockEngine):
+    def crop(self, left, top, right, bottom):
+        super().crop(left, top, right, bottom)
+        self.size = (right - left, bottom - top)
+
+    def get_proportional_width(self, new_height):
+        return round(super().get_proportional_width(new_height), 0)
+
+    def get_proportional_height(self, new_width):
+        return round(super().get_proportional_height(new_width), 0)
+
+
+def face():
+    return FocalPoint.from_square(971, 144, 367, 367)
+
+
+class UnroundedCroppingMockEngine(CroppingMockEngine):
+    get_proportional_width = MockEngine.get_proportional_width
+    get_proportional_height = MockEngine.get_proportional_height
+
+
+def zoom_transformer(  # pylint: disable=too-many-positional-arguments
+    zoom,
+    focal_points,
+    source=(1920, 1280),
+    target=(200, 200),
+    crop=(None, None, None, None),
+    engine_class=CroppingMockEngine,
+    **kwargs,
+):
+    data = TestData(
+        source_width=source[0],
+        source_height=source[1],
+        target_width=target[0],
+        target_height=target[1],
+        halign="center",
+        valign="middle",
+        focal_points=focal_points,
+        crop_left=crop[0],
+        crop_top=crop[1],
+        crop_right=crop[2],
+        crop_bottom=crop[3],
+        **kwargs,
+    )
+    context = data.to_context()
+    engine = engine_class(source)
+    engine.extension = ".jpeg"
+    context.modules.engine = context.request.engine = engine
+    context.request.zoom = zoom
+    transformer = Transformer(context)
+    transformer.img_operation_worker()
+    return transformer, engine
+
+
+def crops(*boxes):
+    return [
+        {"left": left, "top": top, "right": right, "bottom": bottom}
+        for left, top, right, bottom in boxes
+    ]
+
+
+@pytest.mark.parametrize(
+    ("zoom", "expected"),
+    [
+        (0, crops((514, 0, 1794, 1280))),
+        (0.5, crops((742, 0, 1566, 824))),
+        (1, crops((971, 144, 1338, 511))),
+    ],
+)
+def test_zoom_narrows_the_crop_around_the_focal_points(zoom, expected):
+    _, engine = zoom_transformer(zoom, [face()])
+
+    assert engine.calls["crop"] == expected
+    assert engine.calls["resize"] == [{"width": 200, "height": 200}]
+
+
+def test_zoom_never_crops_below_the_target_size():
+    _, engine = zoom_transformer(1, [face()], target=(600, 600))
+
+    assert engine.calls["crop"] == crops((854, 27, 1454, 627))
+
+
+def test_zoom_keeps_the_ratio_of_a_one_sided_request():
+    _, engine = zoom_transformer(1, [face()], target=(200, 0))
+
+    assert engine.calls["crop"] == crops((878, 144, 1430, 511))
+
+
+def test_zoom_holds_every_focal_point():
+    focal_points = [
+        FocalPoint.from_square(150, 200, 100, 100),
+        FocalPoint.from_square(450, 200, 100, 100),
+    ]
+
+    _, engine = zoom_transformer(
+        1, focal_points, source=(1000, 500), target=(100, 100)
+    )
+
+    assert engine.calls["crop"] == crops((150, 50, 550, 450))
+
+
+@pytest.mark.parametrize(
+    ("focal_points", "source", "target", "expected"),
+    [
+        pytest.param(
+            [],
+            (1920, 1280),
+            (200, 200),
+            crops((320, 0, 1600, 1280)),
+            id="no-focal-points",
+        ),
+        pytest.param(
+            [
+                FocalPoint.from_square(100, 100, 100, 100),
+                FocalPoint.from_square(700, 100, 100, 100),
+            ],
+            (1000, 500),
+            (100, 100),
+            crops((200, 0, 700, 500)),
+            id="focal-points-wider-than-the-crop",
+        ),
+        pytest.param(
+            [FocalPoint.from_square(100, 50, 50, 50)],
+            (300, 200),
+            (600, 600),
+            crops((25, 0, 225, 200)),
+            id="source-smaller-than-the-target",
+        ),
+        pytest.param(
+            [
+                FocalPoint.from_square(100, 100, 300, 300),
+                FocalPoint.from_square(540, 200, 50, 50),
+            ],
+            (1000, 500),
+            (500, 500),
+            crops((8, 0, 508, 500)),
+            id="target-as-big-as-the-crop",
+        ),
+    ],
+)
+def test_zoom_leaves_the_crop_to_auto_crop(
+    focal_points, source, target, expected
+):
+    _, engine = zoom_transformer(1, focal_points, source=source, target=target)
+
+    assert engine.calls["crop"] == expected
+
+
+def test_zoom_works_inside_a_manual_crop():
+    _, engine = zoom_transformer(1, [face()], crop=(900, 0, 1700, 800))
+
+    assert engine.calls["crop"] == crops(
+        (900, 0, 1700, 800), (71, 144, 438, 511)
+    )
+
+
+def test_zoom_takes_the_size_from_the_focal_box_whatever_the_weights():
+    focal_points = [
+        FocalPoint.from_square(100, 400, 300, 300),
+        FocalPoint.from_square(800, 500, 50, 50),
+    ]
+
+    _, engine = zoom_transformer(
+        1, focal_points, source=(1000, 1000), target=(100, 100)
+    )
+
+    assert engine.calls["crop"] == crops((100, 174, 850, 924))
+
+
+@pytest.mark.parametrize(
+    ("zoom", "focal_point", "source", "target", "expected"),
+    [
+        pytest.param(
+            1,
+            FocalPoint.from_square(43, 835, 1, 289),
+            (165, 1837),
+            (2, 80),
+            crops((39, 819, 47, 1139)),
+            id="tall",
+        ),
+        pytest.param(
+            0.5,
+            FocalPoint(800, 19),
+            (1623, 38),
+            (841, 1),
+            crops((380, 19, 1221, 20)),
+            id="wide",
+        ),
+        pytest.param(
+            0.9878,
+            FocalPoint.from_square(455, 485, 90, 30),
+            (1000, 1000),
+            (30, 10),
+            crops((449, 483, 551, 517)),
+            id="closest-of-two-exact-sizes",
+        ),
+        pytest.param(
+            1,
+            FocalPoint.from_square(19, 55, 40, 2),
+            (143, 259),
+            (16, 3),
+            crops((18, 52, 61, 60)),
+            id="no-second-crop-for-the-remainder",
+        ),
+    ],
+)
+def test_zoom_rounds_to_the_target_ratio(
+    zoom, focal_point, source, target, expected
+):
+    _, engine = zoom_transformer(
+        zoom, [focal_point], source=source, target=target
+    )
+
+    assert engine.calls["crop"] == expected
+
+
+@pytest.mark.parametrize(
+    "focal_points",
+    [
+        pytest.param(
+            [FocalPoint.from_square(5000, 5000, 100, 100)],
+            id="outside-the-image",
+        ),
+        pytest.param(
+            [FocalPoint.from_square(5000, 400, 100, 100)],
+            id="outside-the-image-on-one-axis",
+        ),
+        pytest.param(
+            [FocalPoint(1000, 500)],
+            id="on-the-image-edge",
+        ),
+        pytest.param(
+            [
+                FocalPoint.from_square(0, 0, 100, 100),
+                FocalPoint.from_square(200, 200, 100, -100),
+            ],
+            id="weights-summing-to-zero",
+        ),
+    ],
+)
+def test_zoom_ignores_focal_points_it_cannot_frame(focal_points):
+    _, engine = zoom_transformer(
+        1, focal_points, source=(1000, 1000), target=(100, 100)
+    )
+
+    assert not engine.calls["crop"]
+
+
+@pytest.mark.parametrize(
+    "outside_box",
+    [
+        (-900, 100, 100, 100),
+        (5000, 100, 100, 100),
+        (100, -900, 100, 100),
+        (100, 5000, 100, 100),
+    ],
+    ids=["left", "right", "above", "below"],
+)
+def test_zoom_leaves_out_focal_points_outside_the_image(outside_box):
+    focal_points = [
+        FocalPoint.from_square(100, 100, 200, 200),
+        FocalPoint.from_square(*outside_box),
+    ]
+
+    _, engine = zoom_transformer(
+        1, focal_points, source=(1000, 1000), target=(100, 100)
+    )
+
+    assert engine.calls["crop"] == crops((100, 100, 300, 300))
+
+
+@pytest.mark.parametrize("option", ["fit_in", "stretch"])
+def test_zoom_is_ignored_without_auto_crop(option):
+    _, engine = zoom_transformer(1, [face()], **{option: True})
+
+    assert not engine.calls["crop"]
+
+
+@pytest.mark.parametrize(
+    "small_box",
+    [(200, 1490), (2780, 1490), (1490, 200), (1490, 2780)],
+    ids=["left", "right", "top", "bottom"],
+)
+def test_zoom_holds_the_edges_of_every_focal_box(small_box):
+    boxes = [(1200, 1200, 600, 600), (*small_box, 20, 20)]
+    focal_points = [FocalPoint.from_square(*box) for box in boxes]
+
+    _, engine = zoom_transformer(
+        1, focal_points, source=(3000, 3000), target=(100, 100)
+    )
+
+    crop = engine.calls["crop"][0]
+    for left, top, width, height in boxes:
+        assert crop["left"] <= left
+        assert crop["top"] <= top
+        assert crop["right"] >= left + width
+        assert crop["bottom"] >= top + height
+
+
+def test_zoom_keeps_the_crop_inside_the_image():
+    focal_points = [FocalPoint.from_square(900, 900, 100, 100)]
+
+    _, engine = zoom_transformer(
+        0.5, focal_points, source=(1000, 1000), target=(100, 100)
+    )
+
+    assert engine.calls["crop"] == crops((450, 450, 1000, 1000))
+
+
+@pytest.mark.parametrize(
+    ("focal_point", "expected"),
+    [
+        pytest.param(
+            FocalPoint(50, 500, height=200, width=300, weight=60000),
+            crops((0, 400, 200, 600)),
+            id="left",
+        ),
+        pytest.param(
+            FocalPoint.from_square(900, 400, 300, 200),
+            crops((800, 400, 1000, 600)),
+            id="right",
+        ),
+        pytest.param(
+            FocalPoint(500, 50, height=300, width=200, weight=60000),
+            crops((400, 0, 600, 200)),
+            id="top",
+        ),
+        pytest.param(
+            FocalPoint.from_square(400, 900, 200, 300),
+            crops((400, 800, 600, 1000)),
+            id="bottom",
+        ),
+    ],
+)
+def test_zoom_clips_the_focal_box_to_the_image(focal_point, expected):
+    _, engine = zoom_transformer(
+        1, [focal_point], source=(1000, 1000), target=(100, 100)
+    )
+
+    assert engine.calls["crop"] == expected
+
+
+@pytest.mark.parametrize(
+    ("reversed_boxes", "expected"),
+    [
+        pytest.param(
+            [(50, 50, -50, -50), (950, 950, -50, -50)],
+            crops((0, 0, 950, 950)),
+            id="corners",
+        ),
+        pytest.param(
+            [(500, 950, -50, -50)],
+            crops((223, 400, 773, 950)),
+            id="bottom",
+        ),
+        pytest.param(
+            [(950, 500, -50, -50)],
+            crops((400, 223, 950, 773)),
+            id="right",
+        ),
+    ],
+)
+def test_zoom_frames_the_area_of_reversed_focal_boxes(
+    reversed_boxes, expected
+):
+    focal_points = [FocalPoint.from_square(400, 400, 200, 200)] + [
+        FocalPoint.from_square(*box) for box in reversed_boxes
+    ]
+
+    _, engine = zoom_transformer(
+        1, focal_points, source=(1000, 1000), target=(100, 100)
+    )
+
+    assert engine.calls["crop"] == expected
+
+
+@pytest.mark.parametrize(
+    ("zoom", "focal_point", "target", "expected"),
+    [
+        pytest.param(
+            0.000001,
+            FocalPoint.from_square(475, 475, 50, 50),
+            (170, 100),
+            crops((0, 206, 1000, 794)),
+            id="width-at-the-image-edge",
+        ),
+        pytest.param(
+            0.000001,
+            FocalPoint.from_square(475, 475, 50, 50),
+            (100, 170),
+            crops((206, 0, 794, 1000)),
+            id="height-at-the-image-edge",
+        ),
+        pytest.param(
+            1,
+            FocalPoint.from_square(350, 495, 301, 10),
+            (30, 10),
+            crops((348, 450, 651, 551)),
+            id="width-of-the-focal-box",
+        ),
+    ],
+)
+def test_zoom_size_stays_between_the_focal_box_and_the_image(
+    zoom, focal_point, target, expected
+):
+    _, engine = zoom_transformer(
+        zoom, [focal_point], source=(1000, 1000), target=target
+    )
+
+    assert engine.calls["crop"] == expected
+
+
+@pytest.mark.parametrize(
+    ("focal_point", "source", "target", "target_size", "expected"),
+    [
+        pytest.param(
+            FocalPoint(15, 500),
+            (31, 1000),
+            (0, 400),
+            (12.4, 400),
+            crops((8, 290, 21, 709)),
+            id="tall",
+        ),
+        pytest.param(
+            FocalPoint(500, 15),
+            (1000, 31),
+            (400, 0),
+            (400, 12.4),
+            crops((290, 8, 709, 21)),
+            id="wide",
+        ),
+        pytest.param(
+            FocalPoint(21, 334),
+            (24, 2817),
+            (4, 0),
+            (4, 469.5),
+            crops((19, 99, 23, 569)),
+            id="half-pixel-tie",
+        ),
+    ],
+)
+def test_zoom_never_enlarges_with_fractional_proportional_sizes(
+    focal_point, source, target, target_size, expected
+):
+    transformer, engine = zoom_transformer(
+        1,
+        [focal_point],
+        source=source,
+        target=target,
+        engine_class=UnroundedCroppingMockEngine,
+    )
+
+    computed_size = (transformer.target_width, transformer.target_height)
+    assert computed_size == target_size
+    assert engine.calls["crop"] == expected

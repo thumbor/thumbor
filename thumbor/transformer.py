@@ -25,6 +25,7 @@ class Transformer:
         self.context = context
         self.engine = self.context.request.engine
         self.focal_points = None
+        self.has_focal_points = False
         self.target_height = None
         self.target_width = None
         self.requested_height = self.context.request.height
@@ -151,6 +152,7 @@ class Transformer:
             else:
                 self.focal_points = self.context.request.focal_points
 
+        self.has_focal_points = bool(self.focal_points)
         if not self.focal_points:
             self.focal_points = [
                 FocalPoint.from_alignment(
@@ -287,7 +289,127 @@ class Transformer:
                 crop["left"], crop["top"], crop["right"], crop["bottom"]
             )
 
+    def zoom_to_focal_points(self):
+        """
+        Returns whether it cropped. Its crop already has the target ratio to
+        the pixel, so auto_crop must not crop again: cutting the rounding
+        remainder could cut into the focal area.
+        """
+        zoom = self.context.request.zoom
+        area = self._focal_area() if zoom and self.has_focal_points else None
+        if area is None:
+            return False
+
+        source_width, source_height = self.engine.size
+        target_ratio = (self.target_width or 1) / (self.target_height or 1)
+        left, top, right, bottom = area
+        largest_width = min(source_width, source_height * target_ratio)
+        # Never below the target width, so zooming never enlarges the image.
+        smallest_width = max(
+            right - left, (bottom - top) * target_ratio, self.target_width
+        )
+        width = largest_width - zoom * (largest_width - smallest_width)
+        if width >= largest_width:
+            return False
+
+        crop_width, crop_height = self._zoom_size(
+            width,
+            target_ratio,
+            (right - left, bottom - top),
+            (source_width, source_height),
+        )
+        focal_x, focal_y = self.get_center_of_mass()
+        crop_left = self._zoom_offset(
+            focal_x, crop_width, (left, right), source_width
+        )
+        crop_top = self._zoom_offset(
+            focal_y, crop_height, (top, bottom), source_height
+        )
+        self.engine.crop(
+            crop_left, crop_top, crop_left + crop_width, crop_top + crop_height
+        )
+        return True
+
+    def _focal_area(self):
+        """
+        The box holding the part of every focal point that is inside the
+        image, or None when no part is or the weights cannot give a center
+        of mass. A focal point wholly outside the image is left out, so it
+        does not stretch the box to the image edge.
+        """
+        if sum(point.weight for point in self.focal_points) <= 0:
+            return None
+
+        source_width, source_height = self.engine.size
+        boxes = []
+        for point in self.focal_points:
+            left = point.x - point.width // 2
+            top = point.y - point.height // 2
+            box = (
+                max(0, min(left, left + point.width)),
+                max(0, min(top, top + point.height)),
+                min(source_width, max(left, left + point.width)),
+                min(source_height, max(top, top + point.height)),
+            )
+            if box[0] < box[2] and box[1] < box[3]:
+                boxes.append(box)
+
+        if not boxes:
+            return None
+
+        return (
+            min(box[0] for box in boxes),
+            min(box[1] for box in boxes),
+            max(box[2] for box in boxes),
+            max(box[3] for box in boxes),
+        )
+
+    def _zoom_size(self, width, target_ratio, area_size, source_size):
+        """
+        Rounds the shorter side and derives the longer one from the target
+        ratio, so the resize does not stretch a thin crop. Rounding both
+        sides comes first: it wins ties and, raised to the lowest size, it
+        always fits the bounds. The target bound matters for engines whose
+        proportional sizes are not whole numbers, where a side that ends in
+        .5 can round below the rounded target.
+        """
+        height = width / target_ratio
+        lowest = (
+            max(area_size[0], round(self.target_width)),
+            max(area_size[1], round(self.target_height)),
+        )
+        sizes = [(max(round(width), lowest[0]), max(round(height), lowest[1]))]
+        if width >= height:
+            for side in (math.floor(height), math.ceil(height)):
+                sizes.append((round(side * target_ratio), side))
+        else:
+            for side in (math.floor(width), math.ceil(width)):
+                sizes.append((side, round(side / target_ratio)))
+
+        fitting = [
+            size
+            for size in sizes
+            if lowest[0] <= size[0] <= source_size[0]
+            and lowest[1] <= size[1] <= source_size[1]
+        ]
+        return min(
+            fitting,
+            key=lambda size: (
+                abs(size[0] / size[1] - target_ratio),
+                abs(size[0] - width),
+            ),
+        )
+
+    @staticmethod
+    def _zoom_offset(center, size, area, limit):
+        offset = round(center - size / 2)
+        offset = min(max(offset, area[1] - size), area[0])
+        return min(max(offset, 0), limit - size)
+
     def auto_crop(self):
+        if self.zoom_to_focal_points():
+            return
+
         source_width, source_height = self.engine.size
 
         target_height = self.target_height or 1

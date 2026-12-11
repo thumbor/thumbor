@@ -43,6 +43,7 @@ BUILTIN_FILTERS = [
     "thumbor.filters.upscale",
     "thumbor.filters.proportion",
     "thumbor.filters.stretch",
+    "thumbor.filters.zoom",
 ]
 
 STRIP_QUOTE = re.compile(r"^'(.+)'$")
