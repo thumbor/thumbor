@@ -194,6 +194,17 @@ class BaseHandler(tornado.web.RequestHandler):
                 "response.none_smart.latency", total_time
             )
 
+        self._limit_target_size()
+
+        self.filters_runner = self.context.filters_factory.create_instances(
+            self.context, self.context.request.filters
+        )
+        # A PRE_LOAD filter such as extract_focal() can swap the image that
+        # check_image() validated, so the new one is checked before a stored
+        # result can be served.
+        if not await self._apply_pre_load_filters():
+            return
+
         should_store = (
             self.context.config.RESULT_STORAGE_STORES_UNSAFE
             or not self.context.request.unsafe
@@ -239,6 +250,17 @@ class BaseHandler(tornado.web.RequestHandler):
 
                 return
 
+        req.meta_callback = (
+            conf.META_CALLBACK_NAME
+            or self.request.arguments.get("callback", [None])[0]
+        )
+
+        await self.get_image()
+
+    def _limit_target_size(self):
+        req = self.context.request
+        conf = self.context.config
+
         if (
             conf.MAX_WIDTH
             and (not isinstance(req.width, str))
@@ -253,20 +275,20 @@ class BaseHandler(tornado.web.RequestHandler):
         ):
             req.height = conf.MAX_HEIGHT
 
-        req.meta_callback = (
-            conf.META_CALLBACK_NAME
-            or self.request.arguments.get("callback", [None])[0]
-        )
-
-        self.filters_runner = self.context.filters_factory.create_instances(
-            self.context, self.context.request.filters
-        )
-        # Apply all the filters from the PRE_LOAD phase
-        # and call get_image() afterwards.
+    async def _apply_pre_load_filters(self):
+        checked = self.context.request.image_url
         await self.filters_runner.apply_filters(
             thumbor.filters.PHASE_PRE_LOAD,
         )
-        await self.get_image()
+
+        image_url = self.context.request.image_url
+        # The filters awaited above can swap image_url, which Sonar's S2583
+        # does not follow.
+        if image_url == checked or await self._can_load(image_url):  # NOSONAR
+            return True
+
+        self._error(400, f"Source image url is not allowed: {image_url}")
+        return False
 
     # TODO: refactor this
     async def get_image(self):
@@ -1061,6 +1083,15 @@ class BaseHandler(tornado.web.RequestHandler):
             )
 
         return is_valid
+
+    async def _can_load(self, image_url):
+        if not self.validate(image_url):
+            return False
+
+        if not self.context.config.USE_BLACKLIST:
+            return True
+
+        return image_url not in await self.get_blacklist_contents()
 
     async def _fetch(self, url):
         """
