@@ -40,6 +40,10 @@ find the center of mass of the image (more on that in
 {doc}`detection_algorithms`). Otherwise we'll use the horizontal and vertical
 alignments.
 
+The focal points only decide where the crop goes, never how big it is, so an
+image that already has the requested aspect ratio is just resized. To crop
+closer to the focal points, use the {doc}`zoom` filter.
+
 ```{image} images/focal_points.jpg
 ---
 alt: Default focal points if no other have been detected

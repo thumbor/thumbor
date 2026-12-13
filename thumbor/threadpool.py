@@ -15,6 +15,8 @@ from thumbor.utils import logger
 
 
 class ThreadPool:
+    _instance = None
+
     @classmethod
     def instance(cls, size):
         """
