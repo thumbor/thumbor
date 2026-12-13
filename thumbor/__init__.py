@@ -9,5 +9,5 @@
 
 """This is the main module in thumbor"""
 
-__version__ = "7.8.0"
-__release_date__ = "30-May-2026"
+__version__ = "7.9.0"
+__release_date__ = "13-Dec-2026"
