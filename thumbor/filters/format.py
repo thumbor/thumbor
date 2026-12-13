@@ -12,7 +12,17 @@ import tornado.web
 from thumbor.filters import BaseFilter, filter_method
 from thumbor.utils import logger
 
-ALLOWED_FORMATS = ["png", "jpeg", "jpg", "gif", "webp", "avif", "heic", "heif"]
+ALLOWED_FORMATS = [
+    "png",
+    "jpeg",
+    "jpg",
+    "gif",
+    "webp",
+    "avif",
+    "heic",
+    "heif",
+    "jxl",
+]
 FORMAT_ALIASES = {"jpeg": "jpg", "tiff": "tif", "heif": "heic"}
 
 
@@ -42,7 +52,7 @@ class Filter(BaseFilter):
             logger.debug("Format not allowed: %s", file_format.lower())
             self.context.request.format = None
         elif (
-            file_format.lower() in ("jpeg", "jpg")
+            file_format.lower() in ("jpeg", "jpg", "jxl")
             and self.context.request.engine.is_multiple()
             and self.context.request.engine.extension == ".gif"
         ):
