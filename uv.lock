@@ -2000,7 +2000,7 @@ wheels = [
 
 [[package]]
 name = "remotecv"
-version = "5.3.0"
+version = "5.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -2012,9 +2012,9 @@ dependencies = [
     { name = "redis" },
     { name = "sentry-sdk" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e6/a4/52eb415559ccaec059a9879a60e7cef1a4109ce8feac61c280682fad584c/remotecv-5.3.0.tar.gz", hash = "sha256:2d74a4a78dd90d9150dc258a42296b395ebecfdd65edf4ff4f6880ead36de764", size = 961711, upload-time = "2026-10-23T02:28:40.759Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/51/ce45c407c603ae60535f16cfa79cda32ff29420df7ca881e82444fb66b3a/remotecv-5.4.0.tar.gz", hash = "sha256:9747d7cda50482b3c3763665b45ae51122cdfcf9ef2a21e7517b9f72981d56ef", size = 965362, upload-time = "2026-12-13T20:50:02.27Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/14/26/cdd2e1d9c0da88fb523eed396f82300cd6cf1570d4c82ed6e9abea37410f/remotecv-5.3.0-py3-none-any.whl", hash = "sha256:37066d19443a4e707b16962006d496217dfc399e510f3ed313b856c35d3f0857", size = 970043, upload-time = "2026-10-23T02:28:38.904Z" },
+    { url = "https://files.pythonhosted.org/packages/78/f1/7d0cce3b90d35291b141cb8a48c585b62eed441cdd78116be1388efa8162/remotecv-5.4.0-py3-none-any.whl", hash = "sha256:945a72867a9b28abf6ec05a6d48070e3514044854ffb3632ed768a44b06edbf0", size = 972562, upload-time = "2026-12-13T20:50:00.778Z" },
 ]
 
 [[package]]
