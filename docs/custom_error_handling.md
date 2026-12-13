@@ -31,3 +31,12 @@ admin page for your sentry project, like the one in the image below:
 alt: In Sentry, go to your project admin page, click Python.
 ---
 ```
+
+Each event carries the request that failed. Before an event leaves, thumbor
+replaces with `[Filtered]` the values of the `Authorization`,
+`Proxy-Authorization`, `Cookie` and `Set-Cookie` headers and the value of
+every cookie, whichever part of sentry-sdk collected them. thumbor attaches
+neither the query string nor the body: sentry-sdk reports the query string and
+the form fields of the body itself, under filtering rules that depend on the
+sentry-sdk version installed. The path, which holds the image URL, is always
+sent whole.
