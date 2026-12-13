@@ -21,6 +21,9 @@ from thumbor.server import get_importer
 class MockTransport(Transport):
     """
     Transport that stores events in memory instead of sending them to Sentry.
+
+    sentry-sdk 1.x hands an error event to capture_event, and 2.x wraps it in
+    an envelope for capture_envelope, which it requires a transport to have.
     """
 
     def __init__(self, options=None):
@@ -29,6 +32,11 @@ class MockTransport(Transport):
 
     def capture_event(self, event):
         self.captured_events.append(event)
+
+    def capture_envelope(self, envelope):
+        event = envelope.get_event()
+        if event is not None:
+            self.captured_events.append(event)
 
 
 class FakeRequest:
