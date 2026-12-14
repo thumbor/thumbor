@@ -1,8 +1,40 @@
+from collections.abc import Mapping
+
 import sentry_sdk
 from sentry_sdk.integrations.logging import ignore_logger
 from sentry_sdk.utils import event_from_exception, exc_info_from_error
 
 from thumbor import __version__
+
+CREDENTIAL_HEADERS = frozenset(
+    ("authorization", "cookie", "proxy-authorization", "set-cookie")
+)
+MASKED_VALUE = "[Filtered]"
+
+
+def mask_credentials(headers):
+    return {
+        name: MASKED_VALUE if name.lower() in CREDENTIAL_HEADERS else value
+        for name, value in headers.items()
+    }
+
+
+# sentry-sdk's Tornado integration rewrites the request section after the
+# handler built it, under lists that change with the series: 1.x leaves
+# Proxy-Authorization in clear, 3.x the values of ordinary cookies.
+# before_send runs after it on every series.
+def mask_request_credentials(event, _hint):
+    request = event.get("request")
+
+    if isinstance(request, Mapping):
+        if isinstance(request.get("headers"), Mapping):
+            request["headers"] = mask_credentials(request["headers"])
+        if isinstance(request.get("cookies"), Mapping):
+            request["cookies"] = dict.fromkeys(
+                request["cookies"], MASKED_VALUE
+            )
+
+    return event
 
 
 class ErrorHandler:
@@ -22,6 +54,7 @@ SENTRY_DSN_URL configuration."
         kwargs = {
             "dsn": dsn,
             "integrations": [],
+            "before_send": mask_request_credentials,
         }
 
         env = config.get("SENTRY_ENVIRONMENT")
@@ -44,17 +77,21 @@ SENTRY_DSN_URL configuration."
 
         exc_info = exc_info_from_error(exception)
 
-        with sentry_sdk.push_scope() as scope:
-            event, hint = event_from_exception(exc_info)
-            event["request"] = {
-                "url": req.full_url(),
-                "method": req.method,
-                "data": req.arguments,
-                "query_string": req.query,
-                "headers": req.headers,
-                "body": req.body,
-            }
-            scope.set_extra("thumbor-version", __version__)
-            scope.set_extra("thumbor-loader", self.config.LOADER)
-            scope.set_extra("thumbor-storage", self.config.STORAGE)
-            sentry_sdk.capture_event(event, hint=hint)
+        event, hint = event_from_exception(exc_info)
+        # The query string, the arguments and the body are left to the SDK's
+        # Tornado integration, which reports them under its own filtering
+        # rules. A copy attached here would bypass those rules.
+        event["request"] = {
+            "url": req.full_url().partition("?")[0],
+            "method": req.method,
+            "headers": req.headers,
+        }
+        sentry_sdk.capture_event(
+            event,
+            hint=hint,
+            extras={
+                "thumbor-version": __version__,
+                "thumbor-loader": self.config.LOADER,
+                "thumbor-storage": self.config.STORAGE,
+            },
+        )
