@@ -125,9 +125,11 @@ def _gif_frame_headers(data):
                     data[position + 4] if data[position + 1] & 1 else None
                 )
         elif block == 0x2C:
-            yield _gif_frame_corner(data, position), pending
+            size = _gif_color_table_size(data[position + 8])
+            table = data[position + 9 : position + 9 + size]
+            yield _gif_frame_corner(data, position), pending, table
             pending = None
-            position += 10 + _gif_color_table_size(data[position + 8])
+            position += 10 + size
         else:
             raise ValueError(f"unexpected GIF block {block:#04x}")
         while data[position]:
@@ -136,7 +138,7 @@ def _gif_frame_headers(data):
 
 
 def _gif_transparency_indexes(data):
-    return [index for _, index in _gif_frame_headers(data)]
+    return [index for _, index, _ in _gif_frame_headers(data)]
 
 
 def _gif_frames_share_transparency(data):
@@ -147,6 +149,36 @@ def _gif_frames_share_transparency(data):
     return first is None or all(index == first for index in rest)
 
 
+# Pillow reads a color table that is the start of this one as no table
+_GIF_GRAY_RAMP = bytes(level for level in range(256) for _ in range(3))
+
+
+def _gif_palette_bytes(table):
+    return b"" if _GIF_GRAY_RAMP.startswith(table) else table
+
+
+def _gif_tables_fit_a_palette_canvas(data):
+    try:
+        global_table = data[13 : 13 + _gif_color_table_size(data[10])]
+        first, *later = (table for _, _, table in _gif_frame_headers(data))
+    except (IndexError, ValueError):
+        return False
+    canvas = _gif_palette_bytes(first or global_table)
+    # A first frame Pillow reads no palette for is no reason to take the
+    # default strategy, which raises on such files that the other decodes
+    if not canvas:
+        return True
+    for table in later:
+        # Pillow leaves the palette canvas at the first frame it reads a
+        # palette for. It paints the frames before that one with the
+        # canvas palette, and Pillow 10.4 drops the canvas at a gray one
+        if _gif_palette_bytes(table):
+            break
+        if table or canvas != global_table:
+            return False
+    return True
+
+
 def _gif_on_a_screen_for_every_frame(data):
     # Pillow grows its canvas when a frame leaves the logical screen, and
     # what it decoded suffers: from 11.0 to 13.0 the canvas loses its
@@ -155,7 +187,7 @@ def _gif_on_a_screen_for_every_frame(data):
     # holds every frame there is nothing to grow.
     try:
         width, height = _gif_word(data, 6), _gif_word(data, 8)
-        for (right, bottom), _ in _gif_frame_headers(data):
+        for (right, bottom), _, _ in _gif_frame_headers(data):
             width, height = max(width, right), max(height, bottom)
     except (IndexError, ValueError):
         return data
@@ -171,7 +203,8 @@ def _gif_palette_frames(data):
     # transparent index: a later frame that changes or drops it paints the
     # entry as an opaque color, which would then render transparent.
     previous = GifImagePlugin.LOADING_STRATEGY
-    if _gif_frames_share_transparency(data):
+    tables_fit = _gif_tables_fit_a_palette_canvas(data)
+    if tables_fit and _gif_frames_share_transparency(data):
         GifImagePlugin.LOADING_STRATEGY = (
             GifImagePlugin.LoadingStrategy.RGB_AFTER_DIFFERENT_PALETTE_ONLY
         )
@@ -376,6 +409,10 @@ class Engine(BaseEngine):
                 frames.append(
                     frame.convert("P", palette=Image.Palette.ADAPTIVE)
                 )
+                # Pillow keeps a frame's disposal method for the frames
+                # after it that set none, and a frame that sets none
+                # stays on the canvas
+                img.disposal_method = 0
 
         return frames
 
