@@ -570,6 +570,16 @@ class Engine(BaseEngine):
         image.putpalette(palette, "RGBA")
 
     @staticmethod
+    def _lacks_background_entry(image):
+        background = image.info.get("background")
+        palette = image.getpalette()
+        return (
+            isinstance(background, int)
+            and bool(palette)
+            and background * 3 >= len(palette)
+        )
+
+    @staticmethod
     def _frames_for_one_palette(images):
         # An animated PNG holds a single palette, and Pillow before 13
         # writes every frame with the first one's, so frames that do not
@@ -1027,6 +1037,17 @@ class Engine(BaseEngine):
             for image in images:
                 self._mark_transparent_entry(image)
                 self._apply_transparent_entry(image)
+            # Pillow's WebP writer looks the background index of a GIF up
+            # in the palette of the first frame and raises when it is not
+            # there. The index is for the global color table, and that
+            # palette can be another one (a table of the frame's own, or
+            # the grays in use of a table of grays) or, in a broken file,
+            # end before the index. An entry a palette lacks is black, as
+            # in _apply_transparent_entry
+            if self.image.format == "WEBP" and self._lacks_background_entry(
+                images[0]
+            ):
+                options.update(background=(0, 0, 0, 255))
         elif self.image.format == "PNG":
             images = self._frames_for_one_palette(images)
         # fill(), background_color() and frame() replace each frame with a
