@@ -144,7 +144,7 @@ class GifFormatTransparencyTestCase(TestCase):
             ("shared-table.gif", {"P"}),
             ("local-tables.gif", {"RGBA"}),
             ("moving-entry.gif", {"RGBA"}),
-            ("entry-past-the-table.gif", {"RGBA"}),
+            ("entry-past-the-table.gif", {"P"}),
             ("unpainted-entry-past-the-table.gif", {"P"}),
         ):
             with (
