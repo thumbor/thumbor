@@ -8,6 +8,7 @@
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
 import math
+import re
 import sys
 
 from thumbor.point import FocalPoint
@@ -18,6 +19,8 @@ try:
 except ImportError:
     logger.warning("Error importing bounding_box filter, trimming won't work")
     _bounding_box = None
+
+COVER_FILTER_RE = re.compile(r"(?:^|\):)cover\(\)")
 
 
 class Transformer:
@@ -33,9 +36,21 @@ class Transformer:
     async def transform(self):
         if self.context.config.RESPECT_ORIENTATION:
             self.engine.reorientate()
+        await self.cover()
         await self.trim()
         await self.smart_detect()
         await self.do_image_operations()
+
+    async def cover(self):
+        if (
+            self.context.request.engine.extension == ".gif"
+            and self._cover_requested()
+        ):
+            # First, so that the trim and the smart detection, which measure
+            # a single image, measure the one that is answered
+            await self.context.thread_pool.queue(
+                operation=self.extract_cover,
+            )
 
     async def trim(self):
         is_gifsicle = (
@@ -238,12 +253,6 @@ class Transformer:
         )
 
     def img_operation_worker(self):
-        if (
-            self.context.request.engine.extension == ".gif"
-            and "cover()" in self.context.request.filters
-        ):
-            self.extract_cover()
-
         self.manual_crop()
         if self.context.request.no_upscale:
             self._limit_upscale(
@@ -263,6 +272,13 @@ class Transformer:
                     self.auto_crop()
                 self.resize()
             self.flip()
+
+    def _cover_requested(self):
+        filters = self.context.request.filters
+
+        return isinstance(filters, str) and bool(
+            COVER_FILTER_RE.search(filters)
+        )
 
     def extract_cover(self):
         self.engine.extract_cover()
