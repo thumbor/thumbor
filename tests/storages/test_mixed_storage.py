@@ -51,6 +51,9 @@ class Storage:
 
         return self.storage[path]["contents"]
 
+    async def remove(self, path):
+        del self.storage[path]
+
 
 class BasedMixedStorageTestCase(TestCase):
     def __init__(self, *args, **kw):
@@ -107,6 +110,18 @@ class MixedStorageTestCase(BasedMixedStorageTestCase):
         contents = await self.storage.get_detector_data("path1")
         assert contents == "detector"
 
+    @tornado.testing.gen_test
+    async def test_mixed_storage_removes_from_the_file_storage_alone(self):
+        await self.storage.put("path1", "contents")
+        await self.storage.put_crypto("path1")
+        await self.storage.put_detector_data("path1", "detector")
+
+        await self.storage.remove("path1")
+
+        assert "path1" not in self.storage.file_storage.storage
+        assert await self.storage.get_crypto("path1") == "security-key"
+        assert await self.storage.get_detector_data("path1") == "detector"
+
 
 class MixedStorageFromConfTestCase(BasedMixedStorageTestCase):
     def get_context(self):
@@ -132,3 +147,8 @@ class MixedStorageFromConfTestCase(BasedMixedStorageTestCase):
         path = await self.storage.get_crypto("path")
         assert isinstance(self.storage.crypto_storage, NoStorage)
         assert path is None
+
+    @tornado.testing.gen_test
+    async def test_remove(self):
+        await self.storage.remove("path")
+        assert isinstance(self.storage.file_storage, NoStorage)
