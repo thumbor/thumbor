@@ -382,6 +382,7 @@ class Engine(BaseEngine):
                 self.subsampling = None
 
         self.qtables = getattr(img, "quantization", None)
+        self._drop_damaged_transparency_table(img)
 
         if self._can_animate_webp(img):
             # copy() loads each WebP frame before copying its duration, which
@@ -647,6 +648,45 @@ class Engine(BaseEngine):
 
         if most_common:
             self.image.info["transparency"] = histogram.index(most_common)
+
+    @staticmethod
+    def _drop_damaged_transparency_table(image):
+        # A palette has at most 256 entries, so a table with more is damaged
+        # and Chromium ignores it whole. Pillow keeps it, as an index past
+        # the palette when a single entry is clear, and raises when it
+        # applies either
+        table = image.info.get("transparency")
+        too_long = isinstance(table, bytes) and len(table) > 256
+        past_the_palette = isinstance(table, int) and table > 255
+        if image.mode == "P" and (too_long or past_the_palette):
+            del image.info["transparency"]
+
+    @staticmethod
+    def _with_one_transparent_entry(image):
+        # Pillow finds a table that comes after the pixels as it decodes them
+        image.load()
+        alphas = image.info.get("transparency")
+        if image.mode != "P" or not isinstance(alphas, bytes):
+            return image
+
+        # A palette PNG can give every entry an alpha of its own, which
+        # Pillow hands over as bytes. A GIF has one transparent entry and
+        # no partial alpha, and Pillow's GIF writer takes the bytes for the
+        # index of that entry: it raises, or drops the transparency when it
+        # also trims the palette. So the pixels of every fully transparent
+        # entry go to the first of them, and a partly transparent entry
+        # turns opaque
+        clear = [index for index, alpha in enumerate(alphas) if alpha == 0]
+        if not clear:
+            del image.info["transparency"]
+            return image
+
+        image = image.point(
+            [clear[0] if index in clear else index for index in range(256)]
+        )
+        image.info["transparency"] = clear[0]
+
+        return image
 
     @staticmethod
     def _gif_frame(image):
@@ -1228,6 +1268,9 @@ class Engine(BaseEngine):
                 # Pillow 12 and older clipped I to 16 bits on PNG save;
                 # Pillow 13 refuses to write it
                 self.image = self.image.convert("I;16")
+
+            if image_format == "GIF":
+                self.image = self._with_one_transparent_entry(self.image)
 
             if image_format == "HEIF":
                 self.image = to_little_endian(self.image)
