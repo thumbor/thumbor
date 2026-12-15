@@ -7,14 +7,19 @@ Usage: `cover()`
 This filter is used in GIFs to extract their first frame as the image to be used
 as cover.
 
+The frame is extracted before the image is cropped and resized, whatever the
+position of `cover()` among the filters. The other filters in the URL are then
+applied to that frame, so `filters:cover():format(jpeg)` answers the first frame
+as a JPEG.
+
 ```{note}
-This filter will only function when `USE_GIFSICLE_ENGINE` is set to `True` in
-`thumbor.conf`:
+When `USE_GIFSICLE_ENGINE` is set to `True` in `thumbor.conf`, the filters that
+run after the image is cropped and resized, `format()` included, are not applied
+to a GIF. The ones that act before that, such as `stretch()`, `no_upscale()` and
+`focal()`, still are.
 ```
 
-```python
-USE_GIFSICLE_ENGINE = True
-```
+Images in other formats, animated WebP included, are not changed by this filter.
 
 ## Arguments
 

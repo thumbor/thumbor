@@ -9,6 +9,7 @@
 
 import tempfile
 from os.path import abspath, dirname, join
+from threading import current_thread, main_thread
 
 import pytest
 from tornado.testing import gen_test
@@ -21,6 +22,7 @@ from tests.fixtures.transformer_test_data import (
     MockSyncDetector,
     TestData,
 )
+from thumbor import threadpool
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
 from thumbor.importer import Importer
@@ -422,6 +424,35 @@ class TransformerTestCase(TestCase):
         await trans.transform()
 
         assert engine.calls["cover"] == 1
+
+    @gen_test
+    async def test_cover_is_extracted_in_the_thread_pool(self):
+        ctx = TestData(
+            source_width=800,
+            source_height=600,
+            target_width=400,
+            target_height=300,
+            halign="right",
+            valign="top",
+            focal_points=[],
+            crop_left=None,
+            crop_top=None,
+            crop_right=None,
+            crop_bottom=None,
+        ).to_context()
+        ctx.request.filters = "cover()"
+        ctx.request.engine.extension = ".gif"
+        ctx.thread_pool = threadpool.ThreadPool(1)
+        self.addCleanup(ctx.thread_pool.cleanup)
+        threads = []
+        ctx.request.engine.extract_cover = lambda: threads.append(
+            current_thread()
+        )
+
+        await Transformer(ctx).transform()
+
+        assert len(threads) == 1
+        assert threads[0] is not main_thread()
 
     @gen_test
     async def test_get_target_dimensions(self):
