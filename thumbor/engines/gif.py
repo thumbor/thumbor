@@ -70,6 +70,18 @@ class Engine(PILEngine):
     def is_multiple(self):
         return self.frame_count > 1
 
+    def has_transparency(self):
+        # This engine holds no Pillow image, which is what the inherited
+        # check reads, and decodes no GIF: a transparent color that the
+        # first frame names counts, whether or not a pixel has it
+        try:
+            with Image.open(BytesIO(self.buffer)) as image:
+                return "transparency" in image.info
+        except (Image.DecompressionBombWarning, Image.DecompressionBombError):
+            # Pillow refuses a GIF over MAX_PIXELS, which this engine still
+            # serves once it is resized below that
+            return True
+
     def update_image_info(self):
         self._is_multiple = False
 
