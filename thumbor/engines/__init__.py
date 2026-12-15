@@ -273,6 +273,15 @@ class BaseEngine:
     def frame_engines(self):
         return self.multiple_engine.frame_engines
 
+    def first_frame(self):
+        # The operations of an animation reach the engines of its frames and
+        # leave the image of this one as it was decoded, so what measures a
+        # single image has to read the first of them. An engine that keeps
+        # an animation whole, as the gifsicle one does, has no such engines
+        frames = getattr(self, "multiple_engine", None)
+
+        return frames.frame_engines[0] if frames else self
+
     def convert_svg_to_png(self, buffer):
         if not cairosvg:
             logger.error(

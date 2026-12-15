@@ -117,6 +117,15 @@ class GifEngineTestCase(TestCase):
         engine.load(buffer, ".gif")
         assert engine.is_multiple()
 
+    def test_an_animation_is_its_own_first_frame(self):
+        engine = Engine(self.context)
+        with open(join(STORAGE_PATH, "animated.gif"), "rb") as image_file:
+            buffer = image_file.read()
+        engine.load(buffer, ".gif")
+
+        assert engine.is_multiple()
+        assert engine.first_frame() is engine
+
     def test_is_multiple_should_returns_false_if_gif_has_one_frame(self):
         engine = Engine(self.context)
         with open(

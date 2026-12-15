@@ -54,6 +54,12 @@ class Detector(BaseDetector):
             )
 ```
 
+A detector that analyses the pixels reads them from
+`self.context.modules.engine.first_frame()`, as the feature and face detectors
+do, and reports its points in the coordinates of that image. For a still image
+it is the engine itself. For an animation it is the engine of the first frame,
+which the size limits and the trim have already been applied to.
+
 Add the module, not the class name, to `DETECTORS`:
 
 ```python
@@ -67,5 +73,11 @@ detector in this list; `await self.next()` constructs and invokes the next one.
 Focal points produced by a detection run are cached in the configured
 `STORAGE` with `put_detector_data`, keyed by the image URL, and later requests
 read them back with `get_detector_data` instead of running the detectors.
+Each point the detectors find is stored with `trim_left` and `trim_top`, the
+corner of the image that the trim of its request left, so a request with
+another trim, or with none, moves the point into its own image. A point stored
+without both is read as it is. A detector that stores its own points, measured
+on the whole image, can store both as `0` so that requests with a trim move
+them.
 
 [face-detector]: https://github.com/thumbor/thumbor/blob/master/thumbor/detectors/face_detector/__init__.py
