@@ -7,6 +7,11 @@ Usage: `max_bytes(number-of-bytes)`
 This filter automatically degrades the quality of the image until the image is
 under the specified amount of bytes.
 
+When the quality is `keep`, which is not a number, in `QUALITY` or in
+`WEBP_QUALITY`, a JPEG or WebP image over the limit is written again at
+quality 80, the default `QUALITY`, and the filter degrades the quality from
+there.
+
 ## Arguments
 
 - `number-of-bytes` - The maximum number of bytes for the given image.
