@@ -1029,6 +1029,16 @@ class BaseHandler(tornado.web.RequestHandler):
         ):
             return initial_results
 
+        fallback = initial_results
+
+        if initial_quality == "keep":
+            # "keep" is no number to scale down, so the search runs as it
+            # does for the default QUALITY, from an answer written at it.
+            # What "keep" wrote is no reference for the guard below: a JPEG
+            # source saved at 60 comes back byte for byte when written at 60
+            initial_quality = 80
+            initial_results = engine.read(extension, initial_quality)
+
         results = initial_results
         quality = initial_quality
 
@@ -1042,7 +1052,7 @@ class BaseHandler(tornado.web.RequestHandler):
                     max_bytes,
                 )
 
-                return initial_results
+                return fallback
 
             logger.debug(
                 "Trying to downsize image with quality of %d...", quality
@@ -1052,7 +1062,7 @@ class BaseHandler(tornado.web.RequestHandler):
             if results == initial_results:
                 # The encoder ignores quality, as read_multiple() and RGB JPEG
                 # with PILLOW_JPEG_QTABLES or PILLOW_JPEG_SUBSAMPLING do
-                return initial_results
+                return fallback
 
         prev_result = results
 
