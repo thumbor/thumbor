@@ -40,7 +40,7 @@ class CascadeLoaderDetector(BaseDetector):
         return (ratio, ratio)
 
     def get_features(self):
-        engine = self.context.modules.engine
+        engine = self.context.modules.engine.first_frame()
         img = np.array(
             engine.convert_to_grayscale(update_image=False, alpha=False)
         )

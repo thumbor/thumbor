@@ -54,6 +54,12 @@ class Detector(BaseDetector):
             )
 ```
 
+A detector that analyses the pixels reads them from
+`self.context.modules.engine.first_frame()`, as the feature and face detectors
+do, and reports its points in the coordinates of that image. For a still image
+it is the engine itself. For an animation it is the engine of the first frame,
+which the size limits and the trim have already been applied to.
+
 Add the module, not the class name, to `DETECTORS`:
 
 ```python
