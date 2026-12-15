@@ -494,6 +494,26 @@ class UploadAPIDeleteTestCase(UploadTestCase):
         assert response.code == 404
 
 
+class UploadAPIDeleteFromMixedStorageTestCase(UploadAPIDeleteTestCase):
+    def get_context(self):
+        self.default_filename = "image"
+
+        cfg = Config()
+        cfg.UPLOAD_ENABLED = True
+        cfg.UPLOAD_PHOTO_STORAGE = "thumbor.storages.file_storage"
+        cfg.STORAGE = "thumbor.storages.mixed_storage"
+        cfg.MIXED_STORAGE_FILE_STORAGE = "thumbor.storages.file_storage"
+        cfg.FILE_STORAGE_ROOT_PATH = self.root_path
+        cfg.UPLOAD_DELETE_ALLOWED = True
+        cfg.UPLOAD_PUT_ALLOWED = False
+        cfg.UPLOAD_DEFAULT_FILENAME = self.default_filename
+
+        importer = Importer(cfg)
+        importer.import_modules()
+
+        return Context(None, cfg, importer)
+
+
 class UploadAPIRetrieveTestCase(UploadTestCase):
     def get_context(self):
         self.default_filename = "image"
