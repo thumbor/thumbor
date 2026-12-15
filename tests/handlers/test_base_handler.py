@@ -816,6 +816,24 @@ class ImagingOperationsTestCase(BaseImagingTestCase):
             assert_is_heif(response.body)
             mock_read.assert_called_with(mock.ANY, ".heif", 50)
 
+    @skip_unless_heif
+    @gen_test
+    async def test_heif_quality_when_the_setting_is_unset(self):
+        self.context.config.QUALITY = 80
+        self.context.config.HEIF_QUALITY = None
+        with mock.patch.object(
+            Engine,
+            "read",
+            autospec=True,
+            side_effect=Engine.read,
+        ) as mock_read:
+            response = await self.async_fetch(
+                "/unsafe/filters:format(heif)/image.jpg"
+            )
+            assert response.code == 200
+            assert_is_heif(response.body)
+            mock_read.assert_called_with(mock.ANY, ".heif", 75)
+
     @gen_test
     @pytest.mark.usefixtures("unittest_caplog")
     async def test_heif_unavailable_format_jpg(self):
