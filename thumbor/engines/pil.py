@@ -347,6 +347,27 @@ class Engine(BaseEngine):
                 frame_engine.icc_profile = self.icc_profile
                 frame_engine.exif = self.exif
 
+    def extract_cover(self):
+        if not self.is_multiple():
+            return
+
+        cover = self.frame_engines()[0].image
+        self.multiple_engine = None
+        self._webp_durations = None
+        # wrap() set these on the instance, over the methods of the class
+        # that work on a single image
+        for wrapped in (
+            "resize",
+            "crop",
+            "flip_vertically",
+            "flip_horizontally",
+            "rotate",
+            "read",
+        ):
+            vars(self).pop(wrapped, None)
+        self.image = cover
+        self.frame_count = 1
+
     def reorientate(self, override_exif=True):
         source_exif = self.exif
         super().reorientate(override_exif)

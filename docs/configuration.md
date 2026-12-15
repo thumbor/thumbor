@@ -540,8 +540,10 @@ static gifs with the smallest possible size.**
 USE_GIFSICLE_ENGINE = True
 ```
 
-WARNING: When using gifsicle engine, filters will be skipped, except for
-`cover()` filter. thumbor will not do smart cropping as well.
+WARNING: When using gifsicle engine, the filters that run after the image is
+cropped and resized will be skipped, `format()` included. `cover()` and the ones
+that act before that, such as `stretch()`, `no_upscale()` and `focal()`, still
+work. thumbor will not do smart cropping as well.
 
 ### AUTO\_\*
 
