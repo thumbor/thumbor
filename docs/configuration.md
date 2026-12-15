@@ -549,6 +549,10 @@ These configurations indicates that thumbor will try to automatically convert
 the image format to a lighter image format, according to this compression order:
 `WEBP, AVIF, JPG, HEIF, PNG` — from highest (`WEBP`) to lowest (`PNG`) priority.
 
+These options do not convert a GIF handled by `USE_GIFSICLE_ENGINE`: the
+request's `Accept` header does not change the answer, which stays a GIF
+unless the `gifv()` filter turns it into a video.
+
 #### AUTO_WEBP
 
 This option indicates whether thumbor should send WebP images automatically if
