@@ -258,6 +258,7 @@ class Engine(BaseEngine):
         self.subsampling = None
         self.qtables = None
         self.original_mode = None
+        self.deep_colorkey = False
         self.exif = None
         self.iptc = None
         self._webp_loop = 0
@@ -370,6 +371,12 @@ class Engine(BaseEngine):
             # never matched a white colorkey; 12.1 reads it as 0 or 255
             # (python-pillow/Pillow#9282)
             img.info["transparency"] = 255 if img.info["transparency"] else 0
+
+        # Pillow reads a 16-bit RGB PNG as 8-bit and keeps its colorkey in
+        # 16 bits, which convert() would match against the 8-bit pixels
+        self.deep_colorkey = img.format == "PNG" and any(
+            tile[-1] == "RGB;16B" for tile in img.tile
+        )
 
         if self.context.config.PRESERVE_IPTC_INFO:
             jpegiptc_object = JpegIPTC()
@@ -1090,6 +1097,9 @@ class Engine(BaseEngine):
         if FORMATS.get(ext) not in ("PNG", "HEIF"):
             self.image = to_8_bits(self.image)
 
+        if FORMATS.get(ext) in ("WEBP", "AVIF", "HEIF"):
+            self._promote_colorkey()
+
         options = {"quality": quality}
 
         if ext in (".jpg", ".jpeg"):
@@ -1439,6 +1449,25 @@ class Engine(BaseEngine):
                 self._colorkey = self._colorkey.convert("L")
 
         return image
+
+    def _promote_colorkey(self):
+        # WebP, AVIF and HEIF store an alpha channel, not a colorkey, and
+        # not every writer turns one into the other. A 16-bit image gives
+        # up its depth for it, as in resize(), unless no pixel has the
+        # colorkey, which leaves any image as it is
+        if "transparency" not in self.image.info or self.deep_colorkey:
+            return
+
+        image = to_8_bits(self.image)
+
+        if image.mode in ("1", "L", "RGB"):
+            image = image.convert("LA" if image.mode == "L" else "RGBA")
+
+        if (
+            image.mode in ("LA", "RGBA")
+            and image.getchannel("A").getextrema()[0] < 255
+        ):
+            self.image = image
 
     def has_transparency(self):
         has_transparency = (
