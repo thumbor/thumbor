@@ -49,7 +49,10 @@ class Transformer:
         ):
             return
 
-        mode, data = self.engine.image_data_as_rgb()
+        frame = self.engine.first_frame()
+        # Converting the one frame it measures would leave an animation with
+        # frames in two modes
+        mode, data = frame.image_data_as_rgb(update_image=frame is self.engine)
         box = _bounding_box.apply(
             mode,
             self.engine.size[0],
