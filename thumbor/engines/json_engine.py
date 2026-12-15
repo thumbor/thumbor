@@ -119,6 +119,9 @@ class JSONEngine(BaseEngine):
     def get_frame_count(self):
         return self.engine.frame_count
 
+    def first_frame(self):
+        return self.engine.first_frame() if self.engine.is_multiple() else self
+
     def has_transparency(self):
         return self.engine.has_transparency()
 

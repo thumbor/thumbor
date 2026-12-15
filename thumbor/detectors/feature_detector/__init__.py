@@ -25,7 +25,7 @@ class Detector(BaseDetector):
 
             return
 
-        engine = self.context.modules.engine
+        engine = self.context.modules.engine.first_frame()
         try:
             img = np.array(
                 engine.convert_to_grayscale(update_image=False, alpha=False)
