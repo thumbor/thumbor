@@ -83,6 +83,25 @@ KEEP_EXIF_COPYRIGHT_TAGS = [
     ExifTags.Base.DateTime,
 ]
 
+# Modes a writer refuses, each with the mode Pillow converts it to without
+# losing its colors or its alpha: LAB and YCbCr are other color spaces, PA
+# is a palette next to an alpha band and RGBa has premultiplied alpha.
+# pillow_heif stores YCbCr and RGBa as they are.
+_MODES_REFUSED_AS_HEIF = {"LAB": "RGB", "PA": "RGBA"}
+_MODES_REFUSED_AS_PNG_OR_GIF = {
+    **_MODES_REFUSED_AS_HEIF,
+    "YCbCr": "RGB",
+    "RGBa": "RGBA",
+}
+WRITABLE_MODES = {
+    "PNG": _MODES_REFUSED_AS_PNG_OR_GIF,
+    "GIF": _MODES_REFUSED_AS_PNG_OR_GIF,
+    "HEIF": _MODES_REFUSED_AS_HEIF,
+}
+# Pillow takes the alpha of a LAB image from a byte that a resize leaves at
+# 0, and it has no conversion of La but the one to LA
+_MODES_BEFORE_RGBA = {"LAB": "RGB", "La": "LA"}
+
 ImageFile.MAXBLOCK = 2**25
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -214,6 +233,15 @@ def _gif_palette_frames(data):
         yield
     finally:
         GifImagePlugin.LOADING_STRATEGY = previous
+
+
+def _to_rgba(image):
+    image = to_8_bits(image)
+    between = _MODES_BEFORE_RGBA.get(image.mode)
+    if between:
+        image = image.convert(between)
+
+    return image.convert("RGBA")
 
 
 def _with_exif_header(exif):
@@ -364,6 +392,11 @@ class Engine(BaseEngine):
         self.icc_profile = img.info.get("icc_profile")
         self.exif = _with_exif_header(img.info.get("exif"))
         self.original_mode = img.mode
+
+        if img.mode == "LAB":
+            # No writer stores LAB and Pillow converts it to sRGB, which the
+            # profile of the source does not describe
+            self.icc_profile = None
 
         if img.mode == "1" and "transparency" in img.info:
             # Pillow before 12.1 keeps the tRNS sample of a 1-bit PNG as
@@ -561,6 +594,10 @@ class Engine(BaseEngine):
                 # convert() figures out RGB or RGBA based on palette used
                 target_mode = None
             self.image = self.image.convert(mode=target_mode)
+        elif self.image.mode == "PA":
+            # Pillow resamples the palette indexes of PA as if they were
+            # samples, which scrambles the colors
+            self.image = self.image.convert("RGBA")
         elif (
             self.image.mode in ["L", "RGB"]
             and "transparency" in self.image.info
@@ -1181,7 +1218,8 @@ class Engine(BaseEngine):
                 if self.image.mode == "P":
                     mode = "RGBA"
                 else:
-                    mode = "RGBA" if self.image.mode[-1] == "A" else "RGB"
+                    # A lowercase "a" is alpha too, premultiplied
+                    mode = "RGBA" if self.image.mode[-1] in "Aa" else "RGB"
                 self.image = self.image.convert(mode)
 
             # Some AVIF decoders (most notably the one in Chrome) do not
@@ -1252,6 +1290,12 @@ class Engine(BaseEngine):
             if image_format in ("PNG", "GIF") and self.image.mode == "CMYK":
                 self.image = self.image.convert("RGBA")
 
+            writable_mode = WRITABLE_MODES.get(image_format, {}).get(
+                self.image.mode
+            )
+            if writable_mode:
+                self.image = self.image.convert(writable_mode)
+
             if image_format in ("PNG", "HEIF") and self.image.mode == "F":
                 # Neither writer stores floats; L clamps to 0-255 like the
                 # RGB conversion of the JPEG, WebP and AVIF outputs
@@ -1284,6 +1328,12 @@ class Engine(BaseEngine):
 
             if image_format == "HEIF":
                 self.image = to_little_endian(self.image)
+
+            if self.original_mode == "LAB":
+                # Pillow tags what it converts from LAB with an sRGB profile
+                # it makes on the spot, dated to the second, which the PNG,
+                # AVIF and HEIF writers would take from the image
+                self.image.info.pop("icc_profile", None)
 
             self.image.format = image_format
             self.image.save(img_buffer, self.image.format, **options)
@@ -1470,14 +1520,16 @@ class Engine(BaseEngine):
             self.image = image
 
     def has_transparency(self):
+        # The last band, in either case: RGBa and La hold premultiplied
+        # alpha, and LAB holds none
         has_transparency = (
-            "A" in self.image.mode or "transparency" in self.image.info
+            self.image.mode[-1] in "Aa" or "transparency" in self.image.info
         )
 
         if has_transparency:
             # If the image has alpha channel,
             # we check for any pixels that are not opaque (255)
-            image = to_8_bits(self.image).convert("RGBA")
+            image = _to_rgba(self.image)
             has_transparency = min(image.getchannel("A").getextrema()) < 255
 
         return has_transparency
@@ -1523,7 +1575,7 @@ class Engine(BaseEngine):
 
     def enable_alpha(self):
         if self.image.mode != "RGBA":
-            self.image = to_8_bits(self.image).convert("RGBA")
+            self.image = _to_rgba(self.image)
 
     def strip_icc(self):
         self.icc_profile = None
