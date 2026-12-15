@@ -29,6 +29,7 @@ class Transformer:
         self.target_width = None
         self.requested_height = self.context.request.height
         self.requested_width = self.context.request.width
+        self.trim_origin = (0, 0)
 
     async def transform(self):
         if self.context.config.RESPECT_ORIENTATION:
@@ -70,6 +71,7 @@ class Transformer:
             return
 
         self.engine.crop(box[0], box[1], box[2] + 1, box[3] + 1)
+        self.trim_origin = (box[0], box[1])
         if self.context.request.should_crop:
             self.context.request.crop["left"] -= box[0]
             self.context.request.crop["top"] -= box[1]
@@ -200,11 +202,36 @@ class Transformer:
             self.context.request.prevent_result_storage = True
             self.context.request.detection_error = True
 
+    def _focal_point_from(self, point):
+        # Detectors measure what the trim of a request left of the image, and
+        # their points are stored for every request of that image. A point
+        # with no trim, as a remote detector and older versions store it, is
+        # read as it is
+        try:
+            left = int(point["trim_left"]) - self.trim_origin[0]
+            top = int(point["trim_top"]) - self.trim_origin[1]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return FocalPoint.from_dict(point)
+
+        return FocalPoint.from_dict(
+            dict(point, x=int(point["x"]) + left, y=int(point["y"]) + top)
+        )
+
+    def _focal_point_to_store(self, point, given):
+        # A point the request gave, as focal() does, was not measured in what
+        # the trim left of the image and is stored as it always was
+        stored = point.to_dict()
+        if all(point is not known for known in given):
+            stored["trim_left"], stored["trim_top"] = self.trim_origin
+
+        return stored
+
     async def do_smart_detection(self):
         focal_points = await self.context.modules.storage.get_detector_data(
             self.smart_storage_key
         )
         points_from_storage = focal_points is not None
+        given = list(self.context.request.focal_points)
         if focal_points is None:
             detectors = self.context.modules.detectors
             focal_points = await detectors[0](
@@ -214,7 +241,7 @@ class Transformer:
         if focal_points is not None:
             for point in focal_points:
                 self.context.request.focal_points.append(
-                    FocalPoint.from_dict(point)
+                    self._focal_point_from(point)
                 )
 
         if (
@@ -225,7 +252,7 @@ class Transformer:
             storage = self.context.modules.storage
             points = []
             for point in self.context.request.focal_points:
-                points.append(point.to_dict())
+                points.append(self._focal_point_to_store(point, given))
 
             await storage.put_detector_data(self.smart_storage_key, points)
 
