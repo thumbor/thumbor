@@ -91,5 +91,9 @@ class Storage(BaseStorage):
         result = await self.file_storage.exists(path)
         return result
 
+    async def remove(self, path):
+        self._init_file_storage()
+        return await self.file_storage.remove(path)
+
     def resolve_original_photo_path(self, request, filename):
         return self.file_storage.resolve_original_photo_path(request, filename)
