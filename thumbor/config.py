@@ -178,8 +178,8 @@ Config.define(
 Config.define(
     "HEIF_QUALITY",
     None,
-    "Quality index used for generated HEIF images. If not set (None) the same "
-    "level of JPEG quality will be used.",
+    "Quality index used for generated HEIF images. If not set (None), 75 is "
+    "used, whatever the JPEG quality is.",
     "Imaging",
 )
 
