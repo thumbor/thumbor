@@ -356,7 +356,42 @@ class Engine(BaseEngine):
 
             return frames
 
+        if self.extension == ".gif":
+            self._pad_palettes([img])
+
         return img
+
+    @staticmethod
+    def _pad_palettes(frames):
+        # A GIF frame can use an index past its color table. Pillow shows
+        # it black, but its writers keep the index as it is: the GIF one
+        # takes the first such index for the transparent entry of the
+        # pixels a frame leaves as they were, and the PNG one cuts it to
+        # the bits the palette needs, or leaves it without a color, where
+        # Chromium shows the last one of the palette. Frames of one palette
+        # get the same entries, or an animated PNG could not hold them
+        # with a palette. A GIF with no color table, or with one that is
+        # a gray ramp, is read with no palette, so an index past the table
+        # still shows the gray of its value. A palette with alpha comes
+        # from quantization, which leaves no index without an entry, and
+        # putpalette() would drop the alpha
+        indexed = [
+            frame
+            for frame in frames
+            if frame.mode == "P" and frame.palette.mode == "RGB"
+        ]
+        highest = {}
+        for frame in indexed:
+            palette = tuple(frame.getpalette())
+            highest[palette] = max(
+                highest.get(palette, 0), frame.getextrema()[1]
+            )
+
+        for frame in indexed:
+            palette = frame.getpalette()
+            missing = highest[tuple(palette)] + 1 - len(palette) // 3
+            if missing > 0:
+                frame.putpalette(palette + [0] * 3 * missing)
 
     @staticmethod
     def _gif_frames(img, data):
@@ -376,6 +411,8 @@ class Engine(BaseEngine):
                 frames.append(
                     frame.convert("P", palette=Image.Palette.ADAPTIVE)
                 )
+
+        Engine._pad_palettes(frames)
 
         return frames
 
@@ -584,9 +621,7 @@ class Engine(BaseEngine):
             (tuple(image.getpalette("RGBA")), image.info.get("transparency"))
             for image in images
         }
-        if len(palettes) == 1 and not any(
-            map(Engine._paints_entry_past_palette, images)
-        ):
+        if len(palettes) == 1:
             return images
 
         transparent = any(image.has_transparency_data for image in images)
@@ -594,18 +629,6 @@ class Engine(BaseEngine):
 
         # convert() rewrites the palette of the image it is called on
         return [image.copy().convert(mode) for image in images]
-
-    @staticmethod
-    def _paints_entry_past_palette(image):
-        # The pixels of a PNG cannot use an entry its palette lacks, and
-        # a GIF can name a transparent one past its color table
-        transparency = image.info.get("transparency")
-        entries = len(image.getpalette("RGBA")) // 4
-        return (
-            isinstance(transparency, int)
-            and transparency >= entries
-            and image.getextrema()[1] >= entries
-        )
 
     @staticmethod
     def _palette_indexes(frame):
@@ -645,16 +668,6 @@ class Engine(BaseEngine):
                 used_colors.update(
                     zip(palette[::3], palette[1::3], palette[2::3])
                 )
-                # A visible index past the palette paints the black that
-                # _disposable_gif_frames pads the palette with
-                transparency = frame.info.get("transparency")
-                counts = frame.histogram()
-                if any(
-                    counts[index]
-                    for index in range(len(palette) // 3, 256)
-                    if index != transparency
-                ):
-                    used_colors.add((0, 0, 0))
             else:
                 used_colors.update((gray,) * 3 for gray in range(256))
         return next(
@@ -684,7 +697,6 @@ class Engine(BaseEngine):
                 continue
 
             palette = frame.getpalette()
-            palette += [0] * (768 - len(palette))
             counts = frame.histogram()
             used = [index for index, count in enumerate(counts) if count]
             transparency = frame.info.get("transparency")
