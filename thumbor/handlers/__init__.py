@@ -1031,8 +1031,11 @@ class BaseHandler(tornado.web.RequestHandler):
 
         results = initial_results
         quality = initial_quality
+        ceiling = initial_quality
 
         while len(results) > max_bytes:
+            # This answer did not fit, so the climb back stops below it
+            ceiling = quality
             quality = int(quality * 0.75)
 
             if quality < 10:
@@ -1056,12 +1059,16 @@ class BaseHandler(tornado.web.RequestHandler):
 
         prev_result = results
 
-        while len(results) <= max_bytes and quality < initial_quality:
-            quality = max(initial_quality, int(quality * 1.1))
+        while len(results) <= max_bytes:
+            prev_result = results
+            quality = int(quality * 1.1)
+
+            if quality >= ceiling:
+                break
+
             logger.debug(
                 "Trying to upsize image with quality of %d...", quality
             )
-            prev_result = results
             results = engine.read(extension, quality)
 
         return prev_result
