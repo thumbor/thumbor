@@ -528,9 +528,12 @@ class Engine(BaseEngine):
 
     @staticmethod
     def _gif_frame(image):
-        # Same LA flattening by Pillow's GIF writer as in read()
         if image.mode == "LA":
-            image = image.convert("RGBA")
+            # Pillow's GIF writer flattens LA to L, but picks the
+            # transparent palette entry out of RGBA
+            return Engine._with_source_grays(
+                image, Engine._gif_frame(image.convert("RGBA"))
+            )
 
         # Quantized as Pillow's GIF writer would, so the palette and the
         # transparent pixels of each frame are known before writing
@@ -555,6 +558,105 @@ class Engine(BaseEngine):
                 if rgba[3] == 0:
                     image.info["transparency"] = index
                     break
+
+    @staticmethod
+    def _spread_first_pixel(image, mask):
+        box = mask.getbbox()
+        if box:
+            top = box[1]
+            left = mask.crop((0, top, mask.width, top + 1)).getbbox()[0]
+            image.paste(image.getpixel((left, top)), mask=mask)
+
+    @staticmethod
+    def _exact_palette(image, quantized=None):
+        if image.mode != "RGBA":
+            return None
+
+        # Pillow's fast octree, its default for an image with alpha, merges
+        # neighbor colors even when the palette has room for all of them.
+        # When it has, the image is its own palette. A pixel with no alpha
+        # shows no color, so all of them take the color of the first one,
+        # as they do in the octree. For a GIF the quantized image still
+        # says which pixels are transparent, and every other one is drawn
+        exact = image.copy()
+        clear = exact.getchannel("A").point(lambda level: 0 if level else 255)
+        Engine._spread_first_pixel(exact, clear)
+        if quantized is not None:
+            transparency = quantized.info.get("transparency")
+            clear = Engine._palette_indexes(quantized).point(
+                lambda index: 255 if index == transparency else 0
+            )
+            exact.putalpha(clear.point(lambda cleared: 255 - cleared))
+            Engine._spread_first_pixel(exact, clear)
+        entries = exact.getcolors(256)
+        if entries is None:
+            return None
+
+        # The median cut takes no alpha, and is exact when the colors fit:
+        # first the colors, then each color with its alpha
+        colors = exact.convert("RGB").quantize(256, Image.Quantize.MEDIANCUT)
+        alpha = exact.getchannel("A")
+        pairs = Image.merge(
+            "RGB", (Engine._palette_indexes(colors), alpha, alpha)
+        ).quantize(256, Image.Quantize.MEDIANCUT)
+        color_of = colors.getpalette()
+        pair_of = pairs.getpalette()
+        palette = []
+        for entry in range(len(entries)):
+            color, level = pair_of[entry * 3 : entry * 3 + 2]
+            palette += color_of[color * 3 : color * 3 + 3] + [level]
+        pairs.putpalette(palette, "RGBA")
+        # The palette holds the alpha now: a transparency left in info would
+        # take its place in the PNG writer
+        pairs.info = {
+            key: value
+            for key, value in image.info.items()
+            if key != "transparency"
+        }
+        if quantized is not None:
+            Engine._mark_transparent_entry(pairs)
+
+        return pairs
+
+    @staticmethod
+    def _with_source_grays(source, quantized):
+        if source.mode != "LA":
+            return quantized
+
+        # Pillow's octree quantizer, the one its GIF writer applies to RGBA,
+        # averages every 16 levels of gray into one palette entry. A gray
+        # image is its own palette, so the quantized one only says which
+        # pixels are transparent
+        transparency = quantized.info.get("transparency")
+        cleared = Engine._palette_indexes(quantized).point(
+            lambda index: 255 if index == transparency else 0
+        )
+        frame = source.getchannel("L")
+        palette = [gray for gray in range(256) for _ in range(3)]
+        if cleared.getextrema()[1]:
+            hidden = frame.histogram(cleared)
+            counts = [
+                every - under
+                for every, under in zip(frame.histogram(), hidden)
+            ]
+            # The entry of a gray that no visible pixel has. When they have
+            # all 256, the rarest one is drawn as its neighbor
+            entry = min(range(256), key=counts.__getitem__)
+            neighbor = entry - 1 if entry else 1
+            frame = frame.point(
+                lambda gray: neighbor if gray == entry else gray
+            )
+            frame.paste(entry, mask=cleared)
+            frame.info["transparency"] = entry
+            # The gray most of the cleared pixels have, for whoever flattens
+            # the GIF, yet not a gray: Pillow's GIF writer compares frames
+            # of equal palettes by index alone and drops a repeated one, so
+            # no palette without a transparent entry may equal this one
+            under = max(range(256), key=hidden.__getitem__)
+            palette[entry * 3 : entry * 3 + 3] = [under, under, under ^ 1]
+        frame.putpalette(palette)
+
+        return frame
 
     @staticmethod
     def _apply_transparent_entry(image):
@@ -772,6 +874,7 @@ class Engine(BaseEngine):
                 # every other mode with "image has wrong mode". Filters are
                 # pluggable and can leave any of them behind: grayscale(),
                 # for one, leaves images carrying alpha in LA mode.
+                source = self.image
                 if self.image.mode not in ("L", "P", "RGB", "RGBA"):
                     self.image = self.image.convert("RGBA")
 
@@ -787,6 +890,12 @@ class Engine(BaseEngine):
 
                 if requested_extension == ".gif":
                     self._preserve_gif_transparency(unquantized)
+                    self.image = self._with_source_grays(source, self.image)
+                    self.image = (
+                        self._exact_palette(source, self.image) or self.image
+                    )
+                else:
+                    self.image = self._exact_palette(unquantized) or self.image
 
         ext = requested_extension or self.get_default_extension()
 
@@ -950,10 +1059,11 @@ class Engine(BaseEngine):
                 # RGB conversion of the JPEG, WebP and AVIF outputs
                 self.image = self.image.convert("L")
 
-            if ext == ".gif" and self.image.mode == "LA":
-                # Pillow's GIF writer flattens LA to L, but picks the
-                # transparent palette entry out of RGBA
-                self.image = self.image.convert("RGBA")
+            if ext == ".gif" and self.image.mode in ("LA", "RGBA"):
+                quantized = self._gif_frame(self.image)
+                self.image = (
+                    self._exact_palette(self.image, quantized) or quantized
+                )
 
             if image_format == "PNG" and self.image.mode == "I":
                 # Pillow 12 and older clipped I to 16 bits on PNG save;
