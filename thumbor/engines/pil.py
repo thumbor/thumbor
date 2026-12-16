@@ -634,6 +634,100 @@ class Engine(BaseEngine):
                     break
 
     @staticmethod
+    def _spread_first_pixel(image, mask):
+        box = mask.getbbox()
+        if box:
+            top = box[1]
+            left = mask.crop((0, top, mask.width, top + 1)).getbbox()[0]
+            image.paste(image.getpixel((left, top)), mask=mask)
+
+    @staticmethod
+    def _with_one_hidden_color(image):
+        # A pixel with no alpha shows no color, so all of them take the
+        # color of the first one, as they do in Pillow's octree
+        image = image.copy()
+        hidden = image.getchannel("A").point(lambda level: 0 if level else 255)
+        Engine._spread_first_pixel(image, hidden)
+
+        return image
+
+    @staticmethod
+    def _info_without_transparency(image):
+        return {
+            key: value
+            for key, value in image.info.items()
+            if key != "transparency"
+        }
+
+    @staticmethod
+    def _exact_palette(image):
+        if image.mode != "RGBA":
+            return None
+
+        # Pillow's fast octree, its default for an image with alpha, merges
+        # neighbor colors even when the palette has room for all of them.
+        # When it has, the image is its own palette
+        exact = Engine._with_one_hidden_color(image)
+        entries = exact.getcolors(256)
+        if entries is None:
+            return None
+
+        # The median cut takes no alpha, and is exact when the colors fit:
+        # first the colors, then each color with its alpha
+        colors = exact.convert("RGB").quantize(256, Image.Quantize.MEDIANCUT)
+        alpha = exact.getchannel("A")
+        pairs = Image.merge(
+            "RGB", (Engine._palette_indexes(colors), alpha, alpha)
+        ).quantize(256, Image.Quantize.MEDIANCUT)
+        color_of = colors.getpalette()
+        pair_of = pairs.getpalette()
+        palette = []
+        for entry in range(len(entries)):
+            color, level = pair_of[entry * 3 : entry * 3 + 2]
+            palette += color_of[color * 3 : color * 3 + 3] + [level]
+        pairs.putpalette(palette, "RGBA")
+        # The palette holds the alpha now: a transparency left in info would
+        # take its place in the PNG writer
+        pairs.info = Engine._info_without_transparency(image)
+
+        return pairs
+
+    @staticmethod
+    def _exact_gif_palette(image, quantized):
+        if image.mode != "RGBA":
+            return None
+
+        # The quantized image still says which pixels are transparent, and
+        # every other one is drawn whatever its alpha, so one median cut of
+        # the drawn colors and an entry for the transparent pixels are enough
+        exact = Engine._with_one_hidden_color(image)
+        transparency = quantized.info.get("transparency")
+        cleared = Engine._palette_indexes(quantized).point(
+            lambda index: 255 if index == transparency else 0
+        )
+        exact.putalpha(cleared.point(lambda clear: 255 - clear))
+        Engine._spread_first_pixel(exact, cleared)
+        entries = exact.getcolors(256)
+        if entries is None:
+            return None
+
+        drawn = [color[:3] for _, color in entries if color[3]]
+        under = [color[:3] for _, color in entries if not color[3]]
+        colors = exact.convert("RGB")
+        if under:
+            colors.paste((drawn or under)[0], mask=cleared)
+        frame = colors.quantize(256, Image.Quantize.MEDIANCUT)
+        frame.info = Engine._info_without_transparency(image)
+        if under:
+            entry = len(drawn)
+            palette = frame.getpalette()[: entry * 3]
+            frame.paste(entry, mask=cleared)
+            frame.putpalette(palette + list(under[0]))
+            frame.info["transparency"] = entry
+
+        return frame
+
+    @staticmethod
     def _with_source_grays(source, quantized):
         if source.mode != "LA":
             return quantized
@@ -672,6 +766,13 @@ class Engine(BaseEngine):
         frame.putpalette(palette)
 
         return frame
+
+    @staticmethod
+    def _with_source_colors(source, unquantized, quantized):
+        if source.mode == "LA":
+            return Engine._with_source_grays(source, quantized)
+
+        return Engine._exact_gif_palette(unquantized, quantized) or quantized
 
     @staticmethod
     def _apply_transparent_entry(image):
@@ -890,7 +991,11 @@ class Engine(BaseEngine):
 
                 if requested_extension == ".gif":
                     self._preserve_gif_transparency(unquantized)
-                    self.image = self._with_source_grays(source, self.image)
+                    self.image = self._with_source_colors(
+                        source, unquantized, self.image
+                    )
+                else:
+                    self.image = self._exact_palette(unquantized) or self.image
 
         ext = requested_extension or self.get_default_extension()
 
@@ -1054,8 +1159,11 @@ class Engine(BaseEngine):
                 # RGB conversion of the JPEG, WebP and AVIF outputs
                 self.image = self.image.convert("L")
 
-            if ext == ".gif" and self.image.mode == "LA":
-                self.image = self._gif_frame(self.image)
+            if ext == ".gif" and self.image.mode in ("LA", "RGBA"):
+                quantized = self._gif_frame(self.image)
+                self.image = (
+                    self._exact_gif_palette(self.image, quantized) or quantized
+                )
 
             if image_format == "PNG" and self.image.mode == "I":
                 # Pillow 12 and older clipped I to 16 bits on PNG save;
