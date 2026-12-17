@@ -955,6 +955,17 @@ class Engine(BaseEngine):
                 # transparent palette entry out of RGBA
                 self.image = self.image.convert("RGBA")
 
+            if (
+                image_format == "PNG"
+                and self.image.mode == "1"
+                and self.image.info.get("transparency")
+            ):
+                # The engine keeps a white colorkey as the pixels are, 255,
+                # and a 1-bit PNG holds it as 1. Pillow 13.0 and older write
+                # the 255, a sample past the depth that Chromium matches to
+                # no pixel (fixed in the writer by python-pillow/Pillow#10843)
+                options["transparency"] = 1
+
             if image_format == "PNG" and self.image.mode == "I":
                 # Pillow 12 and older clipped I to 16 bits on PNG save;
                 # Pillow 13 refuses to write it
