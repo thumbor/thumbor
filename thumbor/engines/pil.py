@@ -19,9 +19,11 @@ from PIL import (
     ExifTags,
     GifImagePlugin,
     Image,
+    ImageChops,
     ImageDraw,
     ImageFile,
     ImageSequence,
+    ImageStat,
     JpegImagePlugin,
 )
 from PIL import features as pillow_features
@@ -259,6 +261,8 @@ class Engine(BaseEngine):
         self.exif = None
         self.iptc = None
         self._webp_loop = 0
+        self._colorkey = None
+        self._colorkey_is_intact = False
         self.frame_durations = []
 
         try:
@@ -336,6 +340,18 @@ class Engine(BaseEngine):
             for name in ("xmp", "XML:com.adobe.xmp"):
                 if name in info:
                     info[name] = _without_xmp_orientation(info[name])
+
+    def load(self, buffer, extension):
+        super().load(buffer, extension)
+        image = self.image
+        self._colorkey = None
+        # A palette has no colorkey: its transparency has always become an
+        # alpha channel before a resize, and black in a JPEG
+        self._colorkey_is_intact = (
+            isinstance(image, Image.Image)
+            and image.mode != "P"
+            and "transparency" in image.info
+        )
 
     def create_image(self, buffer):
         try:
@@ -553,8 +569,40 @@ class Engine(BaseEngine):
         # Tell image loader what target size we want (only JPG for a moment)
         self.image.draft(None, size)
 
+        self._keep_colorkey()
         resample = self.get_resize_filter()
         self.image = self.image.resize(size, resample)
+
+    def _keep_colorkey(self):
+        # The first resampling clears the color a colorkey left under the
+        # transparent pixels, and JPEG, with no alpha channel, has to show it
+        if not self._colorkey_is_intact:
+            return
+
+        self._colorkey_is_intact = False
+
+        if self.image.mode not in ("LA", "RGBA"):
+            return
+
+        transparent = self.image.getchannel("A").point(
+            lambda alpha: 255 * (alpha == 0)
+        )
+
+        if transparent.getbbox():
+            # Read from the pixels, as trim or a filter may have turned the
+            # colorkey into alpha, and changed its color, before this resize
+            color = ImageStat.Stat(self.image, transparent).median
+            self._colorkey = Image.new(self.image.mode, (1, 1), tuple(color))
+
+    def _rgb_over_colorkey(self):
+        image = self.image.convert("RGB")
+        if self._colorkey is not None and self.image.mode in ("LA", "RGBA"):
+            image.paste(
+                self._colorkey.convert("RGB").getpixel((0, 0)),
+                mask=ImageChops.invert(self.image.getchannel("A")),
+            )
+
+        return image
 
     def crop(self, left, top, right, bottom):
         self.image = self.image.crop(
@@ -1015,7 +1063,7 @@ class Engine(BaseEngine):
                 options["progressive"] = True
 
             if self.image.mode != "RGB":
-                self.image = self.image.convert("RGB")
+                self.image = self._rgb_over_colorkey()
             else:
                 subsampling_config = (
                     self.context.config.PILLOW_JPEG_SUBSAMPLING
@@ -1307,10 +1355,16 @@ class Engine(BaseEngine):
     def convert_to_grayscale(self, update_image=True, alpha=True):
         image = to_8_bits(self.image)
         mode = "LA" if alpha and image.has_transparency_data else "L"
+        if mode == "LA" and image.mode == "RGB":
+            # Straight to LA, Pillow leaves the red sample of the colorkey
+            # under the transparent pixels, not its gray
+            image = image.convert("RGBA")
         image = image.convert(mode)
 
         if update_image:
             self.image = image
+            if self._colorkey is not None:
+                self._colorkey = self._colorkey.convert("L")
 
         return image
 
