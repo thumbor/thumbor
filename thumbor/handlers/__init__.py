@@ -24,6 +24,7 @@ from thumbor.auto_image_format import (
     get_active_auto_image_formats,
     get_normalized_auto_image_format_preference,
     has_auto_image_format_preference,
+    is_auto_image_format_enabled,
 )
 from thumbor.context import (
     IMAGE_WILDCARD_MEDIA_TYPES,
@@ -625,7 +626,10 @@ class BaseHandler(tornado.web.RequestHandler):
         )
 
     def can_auto_convert_to_avif(self):
-        return self.context.config.AUTO_AVIF and self._supports_avif()
+        return (
+            is_auto_image_format_enabled(self.context.config, "avif")
+            and self._supports_avif()
+        )
 
     def _supports_heif(self):
         request = self.context.request

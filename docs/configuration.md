@@ -563,7 +563,9 @@ AUTO_WEBP = True
 
 This option indicates whether thumbor should send Avif images automatically if
 the request comes with an "Accept" header that specifies that the browser
-supports "image/avif" and pillow-avif-plugin is enabled.
+supports "image/avif" and pillow-avif-plugin is enabled. Only the boolean `True`
+enables it. A value that comes from an environment variable is a string, so it
+always leaves this option off.
 
 ```python
 AUTO_AVIF = True

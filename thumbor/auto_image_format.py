@@ -89,6 +89,19 @@ def get_normalized_auto_image_format_preference(config):
     return cached_preference[1]
 
 
+def is_auto_image_format_enabled(config, image_format):
+    enabled = getattr(
+        config, AUTO_IMAGE_FORMAT_CONFIG_FLAGS[image_format], False
+    )
+
+    if image_format == "avif":
+        # AUTO_AVIF has always asked for the boolean, so the string that an
+        # environment variable brings leaves it off, "True" included
+        return enabled is True
+
+    return bool(enabled)
+
+
 def get_active_auto_image_formats(config):
     if has_auto_image_format_preference(config):
         return get_normalized_auto_image_format_preference(config)
@@ -96,9 +109,7 @@ def get_active_auto_image_formats(config):
     active_formats = []
 
     for image_format in DEFAULT_AUTO_IMAGE_FORMAT_PREFERENCE:
-        config_flag = AUTO_IMAGE_FORMAT_CONFIG_FLAGS[image_format]
-
-        if getattr(config, config_flag, False):
+        if is_auto_image_format_enabled(config, image_format):
             active_formats.append(image_format)
 
     return tuple(active_formats)
@@ -110,7 +121,7 @@ def requires_auto_image_format_cache_isolation(config):
         return True
 
     return getattr(config, "AUTO_PNG_TO_JPG", False) or any(
-        getattr(config, AUTO_IMAGE_FORMAT_CONFIG_FLAGS[image_format], False)
+        is_auto_image_format_enabled(config, image_format)
         for image_format in DEFAULT_AUTO_IMAGE_FORMAT_PREFERENCE
         if image_format != "webp"
     )

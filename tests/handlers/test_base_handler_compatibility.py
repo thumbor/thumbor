@@ -422,6 +422,7 @@ def test_custom_accepts_mime_type_bypasses_extended_format_cache(
     "config_overrides,expected_cache_key",
     [
         ({"AUTO_WEBP": True}, "auto_webp"),
+        ({"AUTO_WEBP": True, "AUTO_AVIF": "False"}, "auto_webp"),
         (
             {"AUTO_IMAGE_FORMAT_PREFERENCE": ["webp"]},
             "auto_format_v1_preference_preserve_webp",

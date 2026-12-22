@@ -57,6 +57,18 @@ class ImageOperationsWithAutoAvifTestCase(BaseImagingTestCase):
         assert_is_avif(response.body)
 
     @gen_test
+    async def test_only_the_boolean_enables_auto_avif(self):
+        for value in ("False", "True", 1):
+            with self.subTest(value=value):
+                self.context.config.AUTO_AVIF = value
+
+                response = await self.get_as_avif("/unsafe/image.jpg")
+
+                assert response.code == 200
+                assert response.headers["Content-type"] == "image/jpeg"
+                assert "Vary" not in response.headers
+
+    @gen_test
     async def test_can_auto_convert_heic_to_avif(self):
         response = await self.get_as_avif("/unsafe/image.heic")
 
