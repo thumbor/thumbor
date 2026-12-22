@@ -365,6 +365,19 @@ def svg_engine(request, filters=(no_upscale.Filter,), **config):
     return engine
 
 
+def svg_watermark_engine(engine):
+    engine.image = Image.new("RGB", (300, 400))
+    return BaseEngine(engine.context)
+
+
+class DelegatingEngine:
+    def __init__(self, context):
+        self.engine = BaseEngine(context)
+
+    def __getattr__(self, name):
+        return getattr(self.engine, name)
+
+
 def rasterize(engine, buffer=RED_BLUE_SVG):
     png = engine.convert_svg_to_png(buffer)
     assert engine.extension == ".png"
@@ -713,16 +726,75 @@ def test_svg_without_a_request_is_drawn_at_the_document_size():
 
 def test_svg_loaded_by_another_engine_keeps_the_document_size():
     engine = svg_engine(svg_request("/400x400/red-blue.svg"))
-    watermark_engine = BaseEngine(engine.context)
+    watermark_engine = svg_watermark_engine(engine)
 
     assert rasterize(watermark_engine).size == (200, 100)
+
+
+@pytest.mark.parametrize(
+    "url, expected_size",
+    [
+        ("/800x400/red-blue.svg", (800, 400)),
+        ("/fit-in/400x400/red-blue.svg", (400, 200)),
+        ("/20x20/red-blue.svg", (40, 20)),
+    ],
+)
+def test_svg_of_the_request_loaded_by_a_delegate_follows_the_request(
+    url, expected_size
+):
+    request = svg_request(url)
+    engine = DelegatingEngine(svg_engine(request).context)
+    request.engine = engine
+
+    assert rasterize(engine).size == expected_size
+
+
+def test_svg_watermark_under_a_delegating_engine_keeps_the_document_size():
+    request = svg_request("/400x400/red-blue.svg")
+    engine = DelegatingEngine(svg_engine(request).context)
+    request.engine = engine
+    watermark_engine = svg_watermark_engine(engine.engine)
+
+    assert rasterize(watermark_engine).size == (200, 100)
+
+
+def test_svg_loaded_again_by_the_engine_of_the_request_follows_the_request():
+    engine = svg_engine(svg_request("/400x400/red-blue.svg"))
+    engine.image = Image.new("RGB", (300, 400))
+
+    assert rasterize(engine).size == (800, 400)
+
+
+def test_svg_loaded_before_the_request_has_an_engine_keeps_its_size():
+    request = svg_request("/400x400/red-blue.svg")
+    engine = svg_engine(request)
+    request.engine = None
+
+    assert rasterize(engine).size == (200, 100)
+
+
+def test_svg_loaded_next_to_an_engine_with_an_empty_image_keeps_its_size():
+    engine = svg_engine(svg_request("/400x400/red-blue.svg"))
+    # What the gifsicle engine holds once it has loaded
+    engine.image = ""
+
+    assert rasterize(BaseEngine(engine.context)).size == (200, 100)
+
+
+def test_svg_of_the_request_follows_it_when_its_engine_has_no_image_yet():
+    request = svg_request("/400x400/red-blue.svg")
+    engine = svg_engine(request)
+    # A delegating engine may have no such attribute before it loads
+    request.engine = object()
+
+    assert rasterize(engine).size == (800, 400)
 
 
 def test_svg_loaded_by_another_engine_leaves_the_request_alone():
     request = svg_request("/10x10:110x60/400x400/red-blue.svg")
     request.focal_points.append(FocalPoint.from_square(150, 0, 50, 100))
     engine = svg_engine(request, MAX_WIDTH=100)
-    watermark_engine = BaseEngine(engine.context)
+    watermark_engine = svg_watermark_engine(engine)
 
     assert rasterize(watermark_engine).size == (100, 50)
     assert crop_box(request) == (10, 10, 110, 60)
@@ -818,7 +890,7 @@ def test_svg_with_one_declared_side_follows_the_viewbox_ratio(
 
 def test_svg_with_one_declared_side_keeps_its_ratio_in_another_engine():
     engine = svg_engine(svg_request("/400x400/red-blue.svg"))
-    watermark_engine = BaseEngine(engine.context)
+    watermark_engine = svg_watermark_engine(engine)
 
     image = rasterize(
         watermark_engine, red_svg('height="64" viewBox="0 0 512 256"')

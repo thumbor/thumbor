@@ -316,12 +316,7 @@ class BaseEngine:
         ):
             return self._svg_request_box()
 
-        # The request describes the image being served, not auxiliary
-        # images such as a watermark loaded through the same context.
-        request = getattr(self.context, "request", None)
-        is_request_image = request is not None and self is getattr(
-            request, "engine", None
-        )
+        is_request_image = self._is_loading_request_image()
         scale = 1
         if is_request_image:
             crop_box = self._svg_crop_box(svg_width, svg_height)
@@ -346,6 +341,19 @@ class BaseEngine:
         # Both sides: CairoSVG derives a missing one from its own measure
         # of the document, which is not svg_document_size() for every root.
         return svg_width * scale, svg_height * scale
+
+    def _is_loading_request_image(self):
+        # The request describes the image being served, not auxiliary
+        # images such as a watermark loaded through the same context.
+        request = getattr(self.context, "request", None)
+        engine = getattr(request, "engine", None)
+        if engine is None:
+            return False
+
+        # An engine that delegates to this one is the engine of the request.
+        # It is known by having no image until this load is over, so one that
+        # gives itself an image before it delegates is not covered.
+        return self is engine or getattr(engine, "image", None) is None
 
     def _svg_raster_fits(self, width, height):
         config = self.context.config
