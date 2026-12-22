@@ -10,7 +10,7 @@ or GIFs).
 ## Arguments
 
 - `amount` - `0 to 100` - The quality level (in %) that the end image will
-  feature.
+  feature. A value above 100 counts as 100.
 
 ## Example
 
