@@ -173,6 +173,24 @@ class Context:  # pylint: disable=too-many-instance-attributes
         self.thread_pool.cleanup()
 
 
+def _resolve_key_file(path):
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        # A process substitution hands over /dev/fd/N, a link to a pipe that
+        # can be opened but has no path of its own to resolve to
+        if not path.is_fifo() or not _is_own_descriptor(path):
+            raise
+
+        return path.parent.resolve(strict=True) / path.name
+
+
+def _is_own_descriptor(path):
+    # The pipe of another process has no path either, and a link to it would
+    # pass for a file in the directory of the key
+    return path.resolve().parent == Path("/dev/fd").resolve()
+
+
 class ServerParameters:  # pylint: disable=too-many-instance-attributes
     def __init__(  # pylint: disable=too-many-positional-arguments
         self,
@@ -231,7 +249,7 @@ class ServerParameters:  # pylint: disable=too-many-instance-attributes
                 allowed_directory = Path.cwd().resolve(strict=True)
                 path = allowed_directory / configured_path
 
-            path = path.resolve(strict=True)
+            path = _resolve_key_file(path)
         except (OSError, RuntimeError) as error:
             raise ValueError(
                 (
@@ -249,7 +267,7 @@ class ServerParameters:  # pylint: disable=too-many-instance-attributes
                 )
             )
 
-        if not path.is_file():
+        if not path.is_file() and not path.is_fifo():
             raise ValueError(
                 (
                     f"Could not find security key file at {path}. "

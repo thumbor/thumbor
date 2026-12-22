@@ -64,6 +64,9 @@ file, thumbor checks its path:
 
 A path that breaks either rule stops thumbor at startup.
 
+The file may be a pipe, so a command can supply the key without writing it to
+disk: `thumbor -k <(command-that-prints-the-key)`.
+
 ### HMAC method
 
 We intend to supply toolkits in many languages that automate the signing

@@ -7,9 +7,13 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import TestCase, mock
 
 import pytest
@@ -577,3 +581,139 @@ class ContextImporterTestCase(TestCase):
         assert ctx_importer.filters == importer.filters
         assert ctx_importer.optimizers == importer.optimizers
         assert ctx_importer.url_signer == importer.url_signer
+
+
+def server_parameters(keyfile):
+    return ServerParameters(
+        port=8888,
+        ip="0.0.0.0",
+        config_path="/my/config_path.conf",
+        keyfile=str(keyfile),
+        log_level="debug",
+        app_class="app",
+    )
+
+
+@pytest.fixture(name="pipe")
+def fixture_pipe():
+    reader, writer = os.pipe()
+    os.write(writer, b"SECURITY_KEY_FILE\n")
+    os.close(writer)
+    yield reader
+    os.close(reader)
+
+
+@pytest.fixture(name="piped_stdin")
+def fixture_piped_stdin(pipe):
+    stdin = os.dup(0)
+    os.dup2(pipe, 0)
+    yield
+    os.dup2(stdin, 0)
+    os.close(stdin)
+
+
+@pytest.fixture(name="pipe_of_another_process")
+def fixture_pipe_of_another_process():
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.PIPE,
+    ) as process:
+        process.stdin.write(b"SECURITY_KEY_FILE\n")
+        process.stdin.close()
+        yield f"/proc/{process.pid}/fd/0"
+        process.kill()
+
+
+@pytest.fixture(name="deleted_file")
+def fixture_deleted_file(tmp_path):
+    keyfile = tmp_path / "thumbor.key"
+    keyfile.write_bytes(b"SECURITY_KEY_FILE")
+    descriptor = os.open(keyfile, os.O_RDONLY)
+    keyfile.unlink()
+    yield descriptor
+    os.close(descriptor)
+
+
+def test_can_load_security_key_from_a_process_substitution(pipe):
+    params = server_parameters(f"/dev/fd/{pipe}")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+@pytest.mark.usefixtures("piped_stdin")
+def test_can_load_security_key_from_the_standard_input():
+    params = server_parameters("/dev/stdin")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_can_load_security_key_from_a_named_pipe(tmp_path):
+    keyfile = tmp_path / "thumbor.key"
+    os.mkfifo(keyfile)
+    writer = Thread(
+        target=keyfile.write_bytes, args=(b"SECURITY_KEY_FILE",), daemon=True
+    )
+    writer.start()
+
+    params = server_parameters(keyfile)
+    writer.join(timeout=5)
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_cant_load_security_key_from_a_named_pipe_outside_its_directory(
+    tmp_path,
+):
+    os.mkfifo(tmp_path / "pipe")
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(tmp_path / "pipe")
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+def test_cant_load_security_key_from_a_relative_path_to_another_pipe(
+    pipe, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    keyfile = os.path.relpath(f"/dev/fd/{pipe}", tmp_path)
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+def test_missing_security_key_outside_the_working_directory_is_not_found(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ValueError, match="Could not find security key file"):
+        server_parameters("../missing.key")
+
+
+def test_cant_load_security_key_from_a_link_to_the_pipe_of_another_process(
+    pipe_of_another_process, tmp_path
+):
+    keyfile = tmp_path / "thumbor.key"
+    keyfile.symlink_to(pipe_of_another_process)
+
+    with pytest.raises(ValueError, match="Could not find security key file"):
+        server_parameters(keyfile)
+
+
+def test_cant_load_security_key_from_a_deleted_file_behind_a_descriptor(
+    deleted_file,
+):
+    with pytest.raises(ValueError, match="Could not find security key file"):
+        server_parameters(f"/dev/fd/{deleted_file}")
+
+
+def test_cant_load_security_key_from_a_directory(tmp_path):
+    with pytest.raises(ValueError, match="Could not find security key file"):
+        server_parameters(tmp_path)
+
+
+def test_cant_load_security_key_from_a_device():
+    with pytest.raises(ValueError, match="Could not find security key file"):
+        server_parameters("/dev/null")
