@@ -466,6 +466,21 @@ class AutoImageFormatCacheKeyTestCase(TestCase):
             == "auto_format_v1_flags_preserve_default"
         )
 
+    def test_only_the_boolean_puts_auto_avif_in_the_cache_key(self):
+        request = RequestParameters(accepts_avif=True)
+
+        for value in ("False", "True", 1):
+            with self.subTest(value=value):
+                config = Config(AUTO_AVIF=value)
+
+                assert get_active_auto_image_formats(config) == ()
+                assert get_auto_image_format_cache_key(config, request) is None
+
+    def test_a_string_still_enables_the_other_auto_formats(self):
+        config = Config(AUTO_WEBP="True", AUTO_PNG="False")
+
+        assert get_active_auto_image_formats(config) == ("webp", "png")
+
     def test_cache_key_separates_policies_and_png_to_jpg_fallback(self):
         request = RequestParameters(accepts_heif=True)
         flags_without_fallback = Config(AUTO_HEIF=True, AUTO_PNG_TO_JPG=False)
