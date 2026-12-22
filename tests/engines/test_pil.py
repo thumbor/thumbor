@@ -11,6 +11,7 @@
 
 import logging
 import struct
+import zlib
 from io import BytesIO
 from os.path import abspath, dirname, join
 from random import Random
@@ -1848,3 +1849,290 @@ def test_adds_the_exif_header_to_a_bare_tiff_block(exif, expected):
 )
 def test_strips_the_exif_header(exif, expected):
     assert _without_exif_header(exif) == expected
+
+
+def bilinear_engine(source, engine_class=Engine, **options):
+    # The default filter overshoots next to an edge, and alpha is clipped there
+    config = Config(
+        SECURITY_KEY="ACME-SEC", PILLOW_RESAMPLING_FILTER="BILINEAR", **options
+    )
+    engine = engine_class(Context(config=config))
+    engine.load(source, None)
+
+    return engine
+
+
+def png_engine(image, **png_options):
+    png_buffer = BytesIO()
+    image.save(png_buffer, "PNG", **png_options)
+
+    return bilinear_engine(png_buffer.getvalue())
+
+
+def colorkey_engine(mode, colorkey, color):
+    image = Image.new(mode, (40, 20), color)
+    image.paste(colorkey, (0, 0, 20, 20))
+    engine = png_engine(image, transparency=colorkey)
+    assert engine.has_transparency()
+
+    return engine, image
+
+
+def png_chunk(kind, data):
+    return (
+        struct.pack(">I", len(data))
+        + kind
+        + data
+        + struct.pack(">I", zlib.crc32(kind + data))
+    )
+
+
+def rgb_16bit_colorkey_engine(colorkey, color):
+    # Pillow writes no 16-bit RGB, and reads it as 8-bit RGB next to a
+    # colorkey that keeps its 16-bit samples
+    row = b"\0" + struct.pack(">3H", *colorkey) * 20
+    row += struct.pack(">3H", *color) * 20
+    engine = bilinear_engine(
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", struct.pack(">2I5B", 40, 20, 16, 2, 0, 0, 0))
+        + png_chunk(b"tRNS", struct.pack(">3H", *colorkey))
+        + png_chunk(b"IDAT", zlib.compress(row * 20))
+        + png_chunk(b"IEND", b"")
+    )
+    assert engine.has_transparency()
+
+    return engine
+
+
+@pytest.mark.parametrize(
+    "mode, colorkey, color",
+    [
+        ("1", 255, 0),
+        ("L", 255, 40),
+        ("L", 90, 200),
+        ("RGB", (255, 255, 255), (20, 40, 160)),
+        ("RGB", (200, 30, 30), (20, 40, 160)),
+    ],
+)
+def test_resized_colorkey_is_the_background_of_a_jpeg(mode, colorkey, color):
+    engine, source = colorkey_engine(mode, colorkey, color)
+    expected = source.convert("RGB").resize(
+        (15, 9), engine.get_resize_filter()
+    )
+
+    engine.resize(15, 9)
+    result = Image.open(BytesIO(engine.read(".jpg", 100)))
+
+    difference = ImageChops.difference(engine.image, expected)
+    assert max(high for _, high in difference.getextrema()) <= 2
+    background = result.convert("RGB").getpixel((0, 4))
+    assert background == pytest.approx(expected.getpixel((0, 4)), abs=4)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        ["resize", "convert_to_grayscale"],
+        ["convert_to_grayscale", "resize"],
+        ["convert_to_grayscale"],
+    ],
+)
+def test_colorkey_background_of_a_jpeg_follows_the_grayscale_filter(steps):
+    engine, _ = colorkey_engine("RGB", (200, 30, 30), (20, 40, 160))
+    gray = Image.new("RGB", (1, 1), (200, 30, 30)).convert("L")
+    arguments = {"resize": (20, 10), "convert_to_grayscale": ()}
+
+    for step in steps:
+        getattr(engine, step)(*arguments[step])
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (gray.getpixel((0, 0)),) * 3
+
+
+def test_grayscale_with_no_alpha_keeps_the_colorkey_of_an_rgb_image():
+    engine, _ = colorkey_engine("RGB", (200, 30, 30), (20, 40, 160))
+    gray = Image.new("RGB", (1, 1), (200, 30, 30)).convert("L")
+
+    engine.convert_to_grayscale(alpha=False)
+
+    assert engine.image.mode == "L"
+    assert engine.image.info["transparency"] == gray.getpixel((0, 0))
+
+
+def test_colorkey_background_of_a_jpeg_ignores_a_grayscale_copy():
+    engine, _ = colorkey_engine("RGB", (200, 30, 30), (20, 40, 160))
+
+    engine.resize(20, 10)
+    engine.convert_to_grayscale(update_image=False)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (200, 30, 30)
+
+
+@pytest.mark.parametrize("promote", ["image_data_as_rgb", "enable_alpha"])
+def test_colorkey_made_alpha_before_the_resize_is_the_background_of_a_jpeg(
+    promote,
+):
+    engine, _ = colorkey_engine("RGB", (200, 30, 30), (20, 40, 160))
+
+    getattr(engine, promote)()
+    engine.resize(20, 10)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (200, 30, 30)
+
+
+def test_colorkey_background_of_a_jpeg_is_read_from_the_transparent_pixels():
+    engine, _ = colorkey_engine("RGB", (200, 30, 30), (20, 40, 160))
+
+    engine.enable_alpha()
+    # Most of the transparent pixels change color, next to translucent ones
+    engine.image.paste((90, 60, 30, 0), (0, 0, 12, 20))
+    engine.image.paste((0, 160, 0, 128), (16, 0, 40, 20))
+    engine.resize(20, 10)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (90, 60, 30)
+
+
+def test_colorkey_background_of_a_jpeg_survives_a_second_resize():
+    engine, _ = colorkey_engine("RGB", (200, 30, 30), (20, 40, 160))
+
+    engine.resize(20, 10)
+    engine.resize(10, 5)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 2)) == (200, 30, 30)
+
+
+def test_colorkey_of_no_pixel_is_not_the_background_of_a_jpeg():
+    image = Image.new("RGB", (40, 20), (20, 40, 160))
+    engine = png_engine(image, transparency=(200, 30, 30))
+
+    engine.resize(20, 10)
+    engine.image.putalpha(0)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (20, 40, 160)
+
+
+def test_colorkey_is_not_laid_under_an_image_with_no_alpha_channel():
+    engine, _ = colorkey_engine("RGB", (200, 30, 30), (20, 40, 160))
+
+    engine.resize(20, 10)
+    engine.image = engine.image.convert("L")
+    expected = engine.image.convert("RGB")
+    engine.read(".jpg", 100)
+
+    assert engine.image.tobytes() == expected.tobytes()
+
+
+def test_transparent_pixels_of_an_alpha_channel_have_no_colorkey():
+    engine, _ = colorkey_engine("RGB", (255, 255, 255), (20, 40, 160))
+    engine.resize(20, 10)
+    image = Image.new("RGBA", (40, 20), (20, 40, 160, 255))
+    image.paste((200, 30, 30, 0), (0, 0, 20, 20))
+    png_buffer = BytesIO()
+    image.save(png_buffer, "PNG")
+    engine.load(png_buffer.getvalue(), None)
+
+    engine.resize(20, 10)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (0, 0, 0)
+
+
+def test_colorkey_of_an_engine_with_its_own_create_image_is_kept():
+    class OwnImageEngine(Engine):
+        def create_image(self, buffer):
+            return Image.open(BytesIO(buffer))
+
+    image = Image.new("RGB", (40, 20), (20, 40, 160))
+    image.paste((200, 30, 30), (0, 0, 20, 20))
+    png_buffer = BytesIO()
+    image.save(png_buffer, "PNG", transparency=(200, 30, 30))
+    engine = bilinear_engine(png_buffer.getvalue(), OwnImageEngine)
+
+    engine.resize(20, 10)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (200, 30, 30)
+
+
+@pytest.mark.parametrize(
+    "animated, background", [(True, (0, 0, 0)), (False, (90, 90, 90))]
+)
+def test_transparency_of_a_gif_is_a_colorkey_when_it_is_no_palette(
+    animated, background
+):
+    image = Image.new("L", (40, 20), 200)
+    image.paste(90, (0, 0, 20, 20))
+    gif_buffer = BytesIO()
+    image.save(gif_buffer, "GIF", transparency=90, optimize=False)
+    # Pillow opens it in gray, but the frames of a GIF that may be animated
+    # are palette images
+    assert Image.open(BytesIO(gif_buffer.getvalue())).mode == "L"
+    engine = bilinear_engine(
+        gif_buffer.getvalue(), ALLOW_ANIMATED_GIFS=animated
+    )
+
+    engine.resize(20, 10)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == background
+
+
+def test_transparent_entry_of_a_palette_is_not_a_colorkey():
+    image = Image.new("P", (40, 20), 1)
+    image.putpalette([200, 30, 30, 20, 40, 160])
+    image.paste(0, (0, 0, 20, 20))
+    engine = png_engine(image, transparency=0)
+    assert engine.has_transparency()
+
+    engine.resize(20, 10)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (0, 0, 0)
+
+
+def resized_gray_bands_of_a_jpeg(samples, colorkey):
+    engine = png_engine(
+        gray_16bit_engine(samples=samples).image, transparency=colorkey
+    )
+    band = GRAY_BAND // 2
+
+    engine.resize(band * len(samples), band)
+    engine.read(".jpg", 100)
+
+    return [
+        engine.image.getpixel((band * index + band // 2, band // 2))[0]
+        for index in range(len(samples))
+    ]
+
+
+@pytest.mark.parametrize(
+    "samples, colorkey, expected",
+    [
+        (GRAY_16BIT_SAMPLES, 0x8000, GRAY_16BIT_AS_8BIT),
+        (GRAY_16BIT_SHARED_BYTES, 0xFFFF, [0x20, 0x80, 0xFF, 0xFF]),
+    ],
+)
+def test_resized_16bit_grayscale_colorkey_is_the_background_of_a_jpeg(
+    samples, colorkey, expected
+):
+    assert resized_gray_bands_of_a_jpeg(samples, colorkey) == expected
+
+
+def test_16bit_grayscale_colorkey_next_to_a_sample_survives_a_resize():
+    bands = resized_gray_bands_of_a_jpeg(GRAY_16BIT_SAMPLES, 0x8001)
+
+    assert bands == GRAY_16BIT_AS_8BIT
+
+
+def test_resized_16bit_rgb_colorkey_is_the_background_of_a_jpeg():
+    engine = rgb_16bit_colorkey_engine((0x8080,) * 3, (0x1400, 0x2800, 0xA000))
+
+    engine.resize(20, 10)
+    engine.read(".jpg", 100)
+
+    assert engine.image.getpixel((0, 5)) == (0x80, 0x80, 0x80)
