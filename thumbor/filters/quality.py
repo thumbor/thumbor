@@ -13,4 +13,4 @@ from thumbor.filters import BaseFilter, filter_method
 class Filter(BaseFilter):
     @filter_method(BaseFilter.PositiveNumber)
     async def quality(self, value):
-        self.context.request.quality = value
+        self.context.request.quality = min(value, 100)
