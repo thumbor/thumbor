@@ -13,6 +13,7 @@ from os.path import exists
 from unittest import skipUnless
 
 from PIL import Image
+from PIL import __version__ as PILLOW_VERSION
 
 from thumbor.testing import DetectorTestCase as ThumborDetectorTestCase
 from thumbor.testing import FilterTestCase as ThumborFilterTestCase
@@ -43,6 +44,14 @@ skip_unless_avif = skipUnless(
 skip_unless_heif = skipUnless(
     HEIF_AVAILABLE,
     "HEIF format support not found. Skipping HEIF tests.",
+)
+
+
+# Told by the version and not by trying a resize, so that a newer Pillow
+# that fails to resample fails these tests
+skip_unless_16_bit_resampling = skipUnless(
+    int(PILLOW_VERSION.split(".", maxsplit=1)[0]) >= 11,
+    "Pillow before 11 resamples 16-bit modes with the nearest filter only.",
 )
 
 

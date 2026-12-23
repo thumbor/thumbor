@@ -32,6 +32,7 @@ from PIL import (
 from tests.base import (
     AVIF_AVAILABLE,
     HEIF_AVAILABLE,
+    skip_unless_16_bit_resampling,
     skip_unless_avif,
     skip_unless_avif_encoder,
     skip_unless_heif,
@@ -1188,12 +1189,47 @@ def test_animated_gif_frames_clear_what_moved_away(resize):
     _assert_alphas_match(actual, expected)
 
 
+def _palette_frames(frames):
+    # The opaque colors get palette entries of their own, apart from the
+    # transparent one at index 0. Pillow turns an opaque black edge of the
+    # later frames transparent when it makes the palette from RGBA frames
+    # (10.4 and 11.1) and when it optimizes this one (10.4 to 13.0)
+    pixels = [frame.tobytes() for frame in frames]
+    opaque = sorted(
+        {
+            data[offset : offset + 3]
+            for data in pixels
+            for offset in range(0, len(data), 4)
+            if data[offset + 3]
+        }
+    )
+    palette_frames = []
+    for frame, data in zip(frames, pixels):
+        indexes = bytes(
+            (
+                1 + opaque.index(data[offset : offset + 3])
+                if data[offset + 3]
+                else 0
+            )
+            for offset in range(0, len(data), 4)
+        )
+        palette_frame = Image.frombytes("P", frame.size, indexes)
+        palette_frame.putpalette(bytes(3) + b"".join(opaque))
+        palette_frames.append(palette_frame)
+
+    return palette_frames
+
+
 def test_animated_gif_frames_keep_opaque_edges_in_the_transparent_color():
     frames = _moving_squares((220, 40, 60), (40, 160, 60), (40, 60, 220))
     for frame in frames:
         ImageDraw.Draw(frame).rectangle([0, 21, 47, 23], fill=(0, 0, 0, 255))
+    source = _animated_gif(
+        _palette_frames(frames), disposal=2, transparency=0, optimize=False
+    )
+    assert _visible_frames(source) == [_visible_pixels(f) for f in frames]
     engine = Engine(PilEngineTestCase().get_context())
-    engine.load(_animated_gif(frames, disposal=2), ".gif")
+    engine.load(source, ".gif")
 
     result = engine.read(".gif")
 
@@ -1425,6 +1461,7 @@ def test_16bit_grayscale_keeps_its_depth_where_the_format_holds_it(
         assert abs(got - expected) <= tolerance
 
 
+@skip_unless_16_bit_resampling
 def test_16bit_grayscale_big_endian_is_resized_like_little_endian():
     little = gray_16bit_engine("I;16", dpi=(300, 300))
     big = gray_16bit_engine("I;16B", dpi=(300, 300))

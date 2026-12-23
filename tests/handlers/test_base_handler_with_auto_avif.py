@@ -11,7 +11,12 @@ from shutil import which
 
 from tornado.testing import gen_test
 
-from tests.base import assert_is_avif, assert_is_gif, assert_is_png
+from tests.base import (
+    assert_is_avif,
+    assert_is_gif,
+    assert_is_png,
+    skip_unless_heif,
+)
 from tests.handlers.test_base_handler import BaseImagingTestCase
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
@@ -56,6 +61,7 @@ class ImageOperationsWithAutoAvifTestCase(BaseImagingTestCase):
         assert "Vary" in response.headers
         assert_is_avif(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_only_the_boolean_enables_auto_avif(self):
         for value in ("False", "True", 1):

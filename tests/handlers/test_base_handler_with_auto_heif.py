@@ -11,7 +11,12 @@ from shutil import which
 
 from tornado.testing import gen_test
 
-from tests.base import assert_is_gif, assert_is_heif, assert_is_png
+from tests.base import (
+    assert_is_gif,
+    assert_is_heif,
+    assert_is_png,
+    skip_unless_heif,
+)
 from tests.handlers.test_base_handler import BaseImagingTestCase
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
@@ -47,6 +52,7 @@ class ImageOperationsWithAutoHeifTestCase(BaseImagingTestCase):
             url, headers={"Accept": f"{MIMETYPE},*/*;q=0.8"}
         )
 
+    @skip_unless_heif
     @gen_test
     async def test_can_auto_convert_jpeg_to_heif(self):
         response = await self.get_as_heif("/unsafe/image.jpg")
@@ -56,6 +62,7 @@ class ImageOperationsWithAutoHeifTestCase(BaseImagingTestCase):
         assert "Vary" in response.headers
         assert_is_heif(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_can_auto_convert_avif_to_heif(self):
         response = await self.get_as_heif("/unsafe/image.avif")
@@ -73,6 +80,7 @@ class ImageOperationsWithAutoHeifTestCase(BaseImagingTestCase):
         assert "Vary" not in response.headers
         assert_is_gif(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_should_convert_image_with_small_width_and_no_height_to_heif(
         self,
@@ -84,6 +92,7 @@ class ImageOperationsWithAutoHeifTestCase(BaseImagingTestCase):
         assert "Vary" in response.headers
         assert_is_heif(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_should_convert_monochromatic_jpeg_to_heif(self):
         response = await self.get_as_heif("/unsafe/grayscale.jpg")
@@ -92,6 +101,7 @@ class ImageOperationsWithAutoHeifTestCase(BaseImagingTestCase):
         assert "Vary" in response.headers
         assert_is_heif(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_should_convert_cmyk_jpeg_to_heif(self):
         response = await self.get_as_heif("/unsafe/cmyk.jpg")
@@ -127,6 +137,7 @@ class ImageOperationsWithAutoHeifTestCase(BaseImagingTestCase):
         assert "Vary" not in response.headers
         assert_is_gif(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_should_convert_to_heif_if_format_invalid(self):
         response = await self.get_as_heif(
