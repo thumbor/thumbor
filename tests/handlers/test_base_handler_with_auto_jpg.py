@@ -11,7 +11,12 @@ from shutil import which
 
 from tornado.testing import gen_test
 
-from tests.base import assert_is_gif, assert_is_jpeg, assert_is_png
+from tests.base import (
+    assert_is_gif,
+    assert_is_jpeg,
+    assert_is_png,
+    skip_unless_heif,
+)
 from tests.handlers.test_base_handler import BaseImagingTestCase
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
@@ -86,6 +91,7 @@ class ImageOperationsWithAutoJpgTestCase(BaseImagingTestCase):
         assert response.headers["Content-type"] == MIMETYPE_JPEG
         assert_is_jpeg(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_can_auto_convert_heic_to_jpg_with_accept_all(self):
         response = await self.get_as_jpg("/unsafe/image.heic", MIMETYPE_ALL)
@@ -94,6 +100,7 @@ class ImageOperationsWithAutoJpgTestCase(BaseImagingTestCase):
         assert response.headers["Content-type"] == MIMETYPE_JPEG
         assert_is_jpeg(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_can_auto_convert_heic_to_jpg_with_accept_jpg(self):
         response = await self.get_as_jpg("/unsafe/image.heic", MIMETYPE_JPG)
@@ -102,6 +109,7 @@ class ImageOperationsWithAutoJpgTestCase(BaseImagingTestCase):
         assert response.headers["Content-type"] == MIMETYPE_JPEG
         assert_is_jpeg(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_can_auto_convert_heic_to_jpg_with_accept_jpeg(self):
         response = await self.get_as_jpg("/unsafe/image.heic", MIMETYPE_JPEG)

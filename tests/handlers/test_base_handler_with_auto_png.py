@@ -11,7 +11,7 @@ from shutil import which
 
 from tornado.testing import gen_test
 
-from tests.base import assert_is_gif, assert_is_png
+from tests.base import assert_is_gif, assert_is_png, skip_unless_heif
 from tests.handlers.test_base_handler import BaseImagingTestCase
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
@@ -56,6 +56,7 @@ class ImageOperationsWithAutoPngTestCase(BaseImagingTestCase):
         assert response.headers["Content-type"] == MIMETYPE
         assert_is_png(response.body)
 
+    @skip_unless_heif
     @gen_test
     async def test_can_auto_convert_heic_to_png(self):
         response = await self.get_as_png("/unsafe/image.heic")

@@ -783,6 +783,7 @@ class ImagingOperationsTestCase(BaseImagingTestCase):
             assert_is_avif(response.body)
             mock_read.assert_called_with(mock.ANY, ".avif", 50)
 
+    @skip_unless_heif
     @gen_test
     async def test_can_read_heif(self):
         response = await self.async_fetch("/unsafe/image.heic")

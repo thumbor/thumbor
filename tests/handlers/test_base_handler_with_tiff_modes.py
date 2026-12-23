@@ -15,6 +15,7 @@ from os.path import join
 from PIL import Image
 from tornado.testing import gen_test
 
+from tests.base import skip_unless_16_bit_resampling
 from tests.handlers.test_base_handler import BaseImagingTestCase
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
@@ -118,6 +119,7 @@ class ImageOperationsWithTiffModesTestCase(BaseImagingTestCase):
             (0xFF, 0xFF, 0xFF),
         ]
 
+    @skip_unless_16_bit_resampling
     @gen_test
     async def test_resizes_big_endian_16bit_gray_tiff_like_little_endian(self):
         little = await self.async_fetch("/unsafe/6x2/gray16.tif")
