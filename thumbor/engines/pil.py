@@ -22,6 +22,7 @@ from PIL import (
     ImageChops,
     ImageDraw,
     ImageFile,
+    ImagePalette,
     ImageSequence,
     ImageStat,
     JpegImagePlugin,
@@ -214,6 +215,35 @@ def _gif_on_a_screen_for_every_frame(data):
         return data
     screen = width.to_bytes(2, "little") + height.to_bytes(2, "little")
     return data if screen == data[6:10] else data[:6] + screen + data[10:]
+
+
+def _gif_color_table_offsets(data):
+    size = _gif_color_table_size(data[10])
+    yield 13, size
+    position = 13 + size
+    while data[position] != 0x3B:
+        block = data[position]
+        position += 1
+        if block == 0x2C:
+            size = _gif_color_table_size(data[position + 8])
+            yield position + 9, size
+            position += 9 + size
+        elif block != 0x21:
+            raise ValueError(f"unexpected GIF block {block:#04x}")
+        position += 1
+        while data[position]:
+            position += data[position] + 1
+        position += 1
+
+
+def _gif_with_a_palette_for_every_frame(data):
+    # Pillow reads no palette from a color table that is a ramp of grays,
+    # and such a ramp starts with black
+    palettes = bytearray(data)
+    for offset, size in _gif_color_table_offsets(data):
+        if size and not palettes[offset]:
+            palettes[offset] = 1
+    return bytes(palettes)
 
 
 @contextmanager
@@ -459,6 +489,7 @@ class Engine(BaseEngine):
             and self.extension == ".gif"
         ):
             frames = self._gif_frames(img, buffer)
+            self._give_gray_frames_a_palette(frames, buffer)
             img.seek(0)
             self.frame_count = len(frames)
             self.frame_durations = [
@@ -551,6 +582,61 @@ class Engine(BaseEngine):
             return False
 
         return True
+
+    def _give_gray_frames_a_palette(self, frames, data):
+        # When Pillow reads no palette for the first frame, it decodes a
+        # later one that has a color table onto the same L canvas. The PNG
+        # and HEIF writers do not see the transparent entry of an L frame
+        opaque = iter(())
+        if any(
+            frame.mode == "L" and "transparency" in frame.info
+            for frame in frames
+        ):
+            opaque = iter(self._gif_opaque_pixels(data))
+        for frame in frames:
+            alpha = next(opaque, None)
+            if frame.mode == "L":
+                palette = bytearray(ImagePalette.wedge().palette)
+                if alpha is not None:
+                    self._tell_gray_from_clear(frame, alpha, palette)
+                frame.putpalette(palette)
+
+    def _gif_opaque_pixels(self, data):
+        # That canvas marks its clear pixels with the transparent entry of
+        # the first frame, and a later frame may paint with the same entry.
+        # With a palette for every frame Pillow composes them with an alpha
+        # channel, which tells the two apart
+        try:
+            palettes = _gif_with_a_palette_for_every_frame(data)
+            with Image.open(BytesIO(palettes)) as img:
+                frames = self._gif_frames(img, palettes)
+        except (IndexError, ValueError, OSError):
+            return []
+
+        return [frame.convert("RGBA").getchannel("A") for frame in frames]
+
+    @staticmethod
+    def _tell_gray_from_clear(frame, opaque, palette):
+        clear = frame.info.get("transparency")
+        painted = ImageChops.darker(
+            frame.point(lambda level: 255 * (level == clear)), opaque
+        )
+        if not painted.getbbox():
+            return
+
+        free = next(
+            (
+                level
+                for level, used in enumerate(frame.histogram())
+                if not used
+            ),
+            None,
+        )
+        if free is None:
+            return
+
+        frame.paste(free, mask=painted)
+        palette[free * 3 : free * 3 + 3] = [clear] * 3
 
     def get_exif_copyright(self):
         exif = self.image.info.get("exif")
@@ -959,6 +1045,11 @@ class Engine(BaseEngine):
         # the same file, so there this costs one more copy of them. It
         # runs on every version anyway, to keep a single path under test
         if any(image.mode != "P" for image in images):
+            # Pillow pops the mode of the file from a set, so whether L or
+            # LA wins, and with it the transparency, varies by process
+            if {image.mode for image in images} == {"L", "LA"}:
+                return [image.convert("LA") for image in images]
+
             return images
 
         palettes = {
