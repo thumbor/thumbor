@@ -1273,6 +1273,33 @@ class Engine(BaseEngine):
 
         return self.extension
 
+    @staticmethod
+    def _frame_with_alpha(image):
+        # The writers of Pillow and pillow-avif-plugin all take the alpha
+        # of a band or of a palette. Only some of them take the color that
+        # a frame names in info, and none takes the one of an L or RGB frame
+        if image.mode == "P":
+            # With an alpha palette the writer converts the frame itself,
+            # one at a time. RGBA copies would all be held at once
+            image.putpalette(image.getpalette("RGBA"), "RGBA")
+
+            return image
+
+        if image.has_transparency_data and "transparency" not in image.info:
+            return image
+
+        return image.convert("RGBA")
+
+    @staticmethod
+    def _frames_for_one_alpha(images):
+        # The first frame decides whether an AVIF has alpha: when it has
+        # none, the writer drops the alpha of the others, and when it has
+        # some, the writer refuses a frame without it
+        if not any(image.has_transparency_data for image in images):
+            return images
+
+        return [Engine._frame_with_alpha(image) for image in images]
+
     def read_multiple(self, images, extension=None):
         extension = self._encodable_extension(extension)
         self.image.format = FORMATS.get(
@@ -1309,6 +1336,8 @@ class Engine(BaseEngine):
                 options.update(background=(0, 0, 0, 255))
         elif self.image.format == "PNG":
             images = self._frames_for_one_palette(images)
+        if self.image.format == "AVIF":
+            images = self._frames_for_one_alpha(images)
         # fill(), background_color() and frame() replace each frame with a
         # new canvas, which has no duration of its own
         loaded_durations = chain(self.frame_durations, repeat(80))
