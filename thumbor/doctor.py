@@ -383,6 +383,24 @@ def check_security(cfg):
             )
         )
 
+    security_key = cfg.SECURITY_KEY
+    if isinstance(security_key, (bytes, str)) and not security_key:
+        print_error(f"{CROSS} Empty security key.")
+
+        warnings.append(
+            format_error(
+                "Security",
+                "SECURITY_KEY is empty in thumbor.conf.",
+                "Anyone can sign URLs with an empty key, so with "
+                "ALLOW_UNSAFE_URL off thumbor only starts when the key comes "
+                "from a security key file or from the environment. Set "
+                "SECURITY_KEY or use a command line param to specify a "
+                "security key file.\n"
+                "For more information visit "
+                "https://thumbor.readthedocs.io/en/latest/security.html",
+            )
+        )
+
     if cfg.ALLOW_UNSAFE_URL:
         print_error(f"{CROSS} Allowing unsafe URLs.")
 

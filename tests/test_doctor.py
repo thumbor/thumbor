@@ -137,3 +137,18 @@ def test_warns_about_uploads_without_authentication(
     assert ("Upload API without authentication." in output) is warned
     if warned:
         assert "UPLOAD_AUTH_REQUIRED and UPLOAD_AUTH_TOKENS" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "security_key,warned",
+    [("", True), (b"", True), ("something", False), (None, False)],
+    ids=["text", "bytes", "set", "missing"],
+)
+def test_warns_about_an_empty_security_key(capsys, security_key, warned):
+    cfg = Config(SECURITY_KEY=security_key, ALLOW_UNSAFE_URL=False)
+
+    errors, warnings = check_security(cfg)
+
+    assert not errors
+    assert len(warnings) == int(warned)
+    assert ("Empty security key." in capsys.readouterr().out) is warned

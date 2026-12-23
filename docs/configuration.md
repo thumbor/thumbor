@@ -832,6 +832,10 @@ SECURITY_KEY = "replace-this-with-a-secret-key"
 
 Do not use the example value in production.
 
+With `ALLOW_UNSAFE_URL = False`, thumbor does not start with an empty key,
+whether it comes from this option, from the environment or from a key file (see
+{ref}`security-key-file`).
+
 ### ALLOW_UNSAFE_URL
 
 This option specifies that the /unsafe url should be available in this thumbor
@@ -898,6 +902,9 @@ replaced or removed; see {doc}`cleanup`.
 This option specifies whether thumbor should store the key for each image (thus
 allowing the image to be found even if the security key changes). This is a
 boolean flag (True or False).
+
+A stored key that is empty, or that holds only NUL bytes, is never used:
+thumbor checks the URL as if no key had been stored for the image.
 
 ```{warning}
 If this flag is set to False, it essentially means that whenever you change

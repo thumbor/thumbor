@@ -90,6 +90,39 @@ class ImageOperationsWithStoredKeysTestCase(BaseImagingTestCase):
         assert response.code == 200
         assert_similar_to(response.body, default_image())
 
+    def url_signed_with(self, security_key):
+        signer = self.context.modules.url_signer(security_key)
+        signature = signer.signature("smart/image.jpg").decode()
+
+        return f"/{signature}/smart/image.jpg"
+
+    async def store_key(self, stored_key):
+        storage = self.context.modules.storage
+        image_path = await storage.put_crypto("image.jpg")
+        key_path = f"{os.path.splitext(image_path)[0]}.txt"
+        with open(key_path, "w", encoding="utf-8") as key_file:
+            key_file.write(stored_key)
+
+        assert await storage.get_crypto("image.jpg") == stored_key
+
+    @gen_test
+    async def test_stored_security_key_that_is_empty_validates_no_url(self):
+        url = self.url_signed_with("")
+
+        for stored_key in ("", "\x00", "\x00" * 64):
+            with self.subTest(stored_key=stored_key):
+                await self.store_key(stored_key)
+
+                response = await self.async_fetch(url)
+
+                assert response.code == 400
+
+    @gen_test
+    async def test_image_with_no_stored_security_key_validates_no_url(self):
+        response = await self.async_fetch(self.url_signed_with("MYKEY2"))
+
+        assert response.code == 400
+
     @gen_test
     async def test_stored_security_key_survives_cleanup(self):
         storage = self.context.modules.storage

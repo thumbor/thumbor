@@ -27,7 +27,7 @@ from tornado.httpserver import HTTPServer
 
 from thumbor.config import Config
 from thumbor.console import get_server_parameters
-from thumbor.context import Context
+from thumbor.context import Context, is_empty_security_key
 from thumbor.filters.format import ALLOWED_FORMATS, normalize_format
 from thumbor.importer import Importer
 from thumbor.loaders import warn_legacy_allowed_sources
@@ -277,6 +277,18 @@ def validate_config(config, server_parameters):
             "No security key was found for this instance of thumbor. "
             + "Please provide one using the conf file or a security key file."
         )
+
+    if is_empty_security_key(server_parameters.security_key):
+        message = (
+            "The security key of this instance of thumbor is empty or holds "
+            "only NUL bytes, so anyone can sign URLs. Please check the "
+            "security key file, or SECURITY_KEY in the conf file and its "
+            "environment variable when --use-environment is set."
+        )
+        if not config.ALLOW_UNSAFE_URL:
+            raise RuntimeError(message)
+
+        logging.warning(message)
 
     if config.ENGINE or config.USE_GIFSICLE_ENGINE:
         # Error on Image.open when image pixel count is above MAX_IMAGE_PIXELS

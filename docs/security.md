@@ -47,6 +47,14 @@ authentication code for the same options and image url, using the same
 The secure endpoint looks like this:
 `/<authentication code with 28 characters>/300x200/smart/path/to/image.jpg`.
 
+Anyone can sign URLs with a key that holds nothing. So thumbor does not start
+with an empty key when `ALLOW_UNSAFE_URL` is `False`. When it is `True`, thumbor
+starts and logs a warning, since the unsafe endpoint needs no key. An empty key
+is an empty `SECURITY_KEY`, in the conf file or in the environment, or a key
+file that is empty or holds only spaces, tabs or line breaks. A key made only of
+NUL bytes counts as empty too: HMAC pads a short key with NUL bytes, so such a
+key, up to 64 bytes long, signs like an empty one.
+
 (security-key-file)=
 
 ### Loading the key from a file

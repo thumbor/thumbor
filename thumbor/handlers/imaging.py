@@ -9,7 +9,7 @@
 
 from urllib.parse import quote, unquote
 
-from thumbor.context import RequestParameters
+from thumbor.context import RequestParameters, is_empty_security_key
 from thumbor.handlers import ContextHandler
 
 
@@ -122,7 +122,7 @@ class ImagingHandler(ContextHandler):
                 security_key = await self.context.modules.storage.get_crypto(
                     self.context.request.image_url
                 )
-                if security_key is not None:
+                if not is_empty_security_key(security_key):
                     signer = self.context.modules.url_signer(security_key)
                     valid = signer.validate(
                         url_signature.encode(), url_to_validate

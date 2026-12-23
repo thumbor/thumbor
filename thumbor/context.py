@@ -281,6 +281,14 @@ class ServerParameters:  # pylint: disable=too-many-instance-attributes
         self.security_key = security_key
 
 
+def is_empty_security_key(security_key):
+    # HMAC pads a short key with NUL bytes, so a key of nothing but NUL bytes
+    # signs like an empty one
+    nul = "\x00" if isinstance(security_key, str) else b"\x00"
+
+    return not security_key or not security_key.strip(nul)
+
+
 class RequestParameters:  # pylint: disable=too-few-public-methods,too-many-instance-attributes,too-many-locals
     def __init__(  # pylint: disable=too-many-positional-arguments
         self,
