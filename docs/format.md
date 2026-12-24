@@ -5,7 +5,12 @@ Usage: `format(image-format)`
 ## Description
 
 This filter specifies the output format of the image. The output must be one of:
-"webp", "jpeg", "gif", "png", "avif" or "heic".
+"webp", "jpeg", "gif", "png", "avif", "heic" or "jxl".
+
+"jxl" needs a Pillow plugin for JPEG XL, as described in
+{ref}`jpeg-xl-configuration`. Without one the image keeps the format of its
+source. An animated GIF is not converted to "jxl", and an animated WebP has its
+first transformed frame converted, as with the other output formats.
 
 The `FORMAT_FILTER_ALLOWED_CONVERSIONS` option can limit the output formats
 allowed for each source format; see {doc}`configuration`. A conversion it does
