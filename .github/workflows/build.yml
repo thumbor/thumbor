@@ -28,12 +28,6 @@ jobs:
           - "3.14"
           - "3.15"
     steps:
-      - uses: satackey/action-docker-layer-caching@46d2c640b1d8ef50d185452ad6fb324e6bd1d052 # v0.0.11
-        continue-on-error: true
-        with:
-          key: thumbor-docker-${{ matrix.image-tag }}-{hash}
-          restore-keys: |
-            thumbor-docker-${{ matrix.image-tag }}-
       - uses: actions/checkout@v7
       - name: Check every uv sync/run uses --locked
         if: matrix.image-tag == '3.11'
@@ -50,7 +44,11 @@ jobs:
               END { exit failed }
             '
       - name: Build test image
-        run: docker build -t test_image -f TestDockerfile --build-arg PYTHON_VERSION=${{ matrix.image-tag }} .
+        run: >-
+          docker build -f TestDockerfile
+          --build-arg PYTHON_VERSION=${{ matrix.image-tag }}
+          --output type=image,name=test_image,compression=uncompressed,unpack=true
+          .
       - name: Start test container
         run: |
           docker run -dt --name thumbor_test -v $(pwd):/app test_image
@@ -63,11 +61,9 @@ jobs:
       - name: Compile Extensions
         run: docker exec thumbor_test make compile_ext
       - name: Run Unit Tests
-        run: docker exec thumbor_test make sequential-unit
+        run: docker exec thumbor_test make unit
       - name: Run Integration Tests
         run: docker exec -e ASYNC_TEST_TIMEOUT=30 thumbor_test make integration_run
-      - name: Lint
-        run: docker exec thumbor_test make pylint
       - name: Generate lcov
         run: docker exec thumbor_test make lcov
       - name: Coveralls
@@ -77,10 +73,37 @@ jobs:
           path-to-lcov: coverage.lcov
           flag-name: run-${{ matrix.image-tag }}
           parallel: true
-  finish:
-    needs: build
+  pylint:
+    permissions:
+      contents: read # to fetch code (actions/checkout)
+
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/setup-python@v7
+        with:
+          # The lowest supported version reports names newer Pythons added.
+          python-version: "3.11"
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.19"
+      - name: Install test dependencies
+        run: make setup-ci
+      - name: Run Pylint
+        run: make pylint
+  finish:
+    needs: [build, pylint]
+    # Without this, a failed dependency skips the job, and a skipped required
+    # check may not block the merge.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          test "$RESULTS" = "success success"
       - name: Coveralls Finished
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # 2.3.8
         with:
