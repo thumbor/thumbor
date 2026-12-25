@@ -10,6 +10,7 @@
 # pylint: disable=too-many-lines
 
 from contextlib import contextmanager
+from functools import partial
 from io import BytesIO
 from itertools import chain, product, repeat
 from re import sub
@@ -244,6 +245,45 @@ def _gif_with_a_palette_for_every_frame(data):
         if size and not palettes[offset]:
             palettes[offset] = 1
     return bytes(palettes)
+
+
+def _gif_with_whole_gray_ramps(data):
+    # For an index past its color table Pillow has black in a palette, and
+    # the gray of its value when it reads the table as no palette. Whole,
+    # the ramps of a GIF with no palette show every index in that gray
+    ramp = b"\x01" + _GIF_GRAY_RAMP[1:]
+    whole = bytearray()
+    copied = 0
+    for offset, size in _gif_color_table_offsets(data):
+        if size:
+            packed = 10 if offset == 13 else offset - 1
+            whole += data[copied:packed] + bytes([data[packed] | 7])
+            whole += data[packed + 1 : offset] + ramp
+            copied = offset + size
+    return bytes(whole + data[copied:])
+
+
+def _gif_gray_canvas_clear_level(data):
+    # With no palette for any frame, Pillow keeps one L canvas and marks
+    # its clear pixels with the level of the first frame's transparent
+    # entry. A frame that names another entry, or none, can paint with it
+    try:
+        if any(
+            _gif_palette_bytes(data[offset : offset + size])
+            for offset, size in _gif_color_table_offsets(data)
+        ):
+            return None
+        first, *later = _gif_transparency_indexes(data)
+    except (IndexError, ValueError):
+        return None
+    if first is None or all(index == first for index in later):
+        return None
+    # Where Pillow clears a frame that has no transparent entry it paints
+    # the background entry. With no global color table that entry is 0,
+    # and nothing tells it from what a frame painted with a clear level 0
+    if not first and not data[10] & 0x80:
+        return None
+    return first
 
 
 @contextmanager
@@ -536,7 +576,7 @@ class Engine(BaseEngine):
                 frame.putpalette(palette + [0] * 3 * missing)
 
     @staticmethod
-    def _gif_frames(img, data):
+    def _gif_frames(img, data, convert=None):
         # Chromium draws the frames on the logical screen, enlarged to the
         # first frame when that one leaves it, and clips the others
         size = img.size
@@ -544,15 +584,26 @@ class Engine(BaseEngine):
         if enlarged is not data:
             img = Image.open(BytesIO(enlarged))
         frames = []
+        gray_canvas = (
+            not convert and _gif_gray_canvas_clear_level(data) is not None
+        )
         with _gif_palette_frames(data):
             for frame in ImageSequence.Iterator(img):
                 if frame.size != size:
                     frame = frame.crop((0, 0, *size))
-                # A frame with its own palette decodes as RGB, and
-                # convert("P") would dither it to the web palette
-                frames.append(
-                    frame.convert("P", palette=Image.Palette.ADAPTIVE)
-                )
+                if convert:
+                    frames.append(convert(frame))
+                elif gray_canvas and frame.mode == "L":
+                    # Left in L for _give_gray_frames_a_palette(): in a
+                    # palette frame, what was painted with the clear
+                    # level and the clear pixels are one entry
+                    frames.append(frame.copy())
+                else:
+                    # A frame with its own palette decodes as RGB, and
+                    # convert("P") would dither it to the web palette
+                    frames.append(
+                        frame.convert("P", palette=Image.Palette.ADAPTIVE)
+                    )
                 # Pillow keeps a frame's disposal method for the frames
                 # after it that set none, and a frame that sets none
                 # stays on the canvas
@@ -586,20 +637,38 @@ class Engine(BaseEngine):
     def _give_gray_frames_a_palette(self, frames, data):
         # When Pillow reads no palette for the first frame, it decodes a
         # later one that has a color table onto the same L canvas. The PNG
-        # and HEIF writers do not see the transparent entry of an L frame
+        # and HEIF writers do not see the transparent entry of an L frame.
+        # _gif_frames() leaves in L the frames of a GIF with no palette
+        # at all when one of them may have painted with the clear level
+        clear = None
         opaque = iter(())
         if any(
             frame.mode == "L" and "transparency" in frame.info
             for frame in frames
         ):
-            opaque = iter(self._gif_opaque_pixels(data))
-        for frame in frames:
+            clear = _gif_gray_canvas_clear_level(data)
+            opaque = iter(
+                self._gif_opaque_pixels(data)
+                if clear is None
+                else self._gif_pixels_painted_with(clear, data)
+            )
+        for index, frame in enumerate(frames):
             alpha = next(opaque, None)
-            if frame.mode == "L":
-                palette = bytearray(ImagePalette.wedge().palette)
-                if alpha is not None:
-                    self._tell_gray_from_clear(frame, alpha, palette)
+            if frame.mode != "L":
+                continue
+            palette = bytearray(ImagePalette.wedge().palette)
+            told = alpha is not None and self._tell_gray_from_clear(
+                frame, alpha, palette
+            )
+            if told or clear is None:
                 frame.putpalette(palette)
+            else:
+                # In a GIF with no palette, a frame that painted nothing
+                # with the clear level stays the palette frame it has
+                # always been
+                frames[index] = frame.convert(
+                    "P", palette=Image.Palette.ADAPTIVE
+                )
 
     def _gif_opaque_pixels(self, data):
         # That canvas marks its clear pixels with the transparent entry of
@@ -615,6 +684,33 @@ class Engine(BaseEngine):
 
         return [frame.convert("RGBA").getchannel("A") for frame in frames]
 
+    def _gif_pixels_painted_with(self, level, data):
+        # In a GIF with no palette for any frame the colors of that second
+        # decode are the grays of the entries, so they also tell what a
+        # frame painted with the clear level from what Pillow painted when
+        # it cleared a frame: the background entry, moved away from it here
+        try:
+            palettes = _gif_with_whole_gray_ramps(data)
+            palettes = (
+                palettes[:11] + bytes([0 if level else 1]) + palettes[12:]
+            )
+            with Image.open(BytesIO(palettes)) as img:
+                return self._gif_frames(
+                    img, palettes, partial(self._painted_with, level)
+                )
+        except (IndexError, ValueError, OSError):
+            return []
+
+    @staticmethod
+    def _painted_with(level, frame):
+        # Green, because the first entry of a table got some red to be read
+        # as a palette
+        _, green, _, alpha = frame.copy().convert("RGBA").split()
+
+        return ImageChops.darker(
+            alpha, green.point(lambda value: 255 * (value == level))
+        )
+
     @staticmethod
     def _tell_gray_from_clear(frame, opaque, palette):
         clear = frame.info.get("transparency")
@@ -622,7 +718,7 @@ class Engine(BaseEngine):
             frame.point(lambda level: 255 * (level == clear)), opaque
         )
         if not painted.getbbox():
-            return
+            return False
 
         free = next(
             (
@@ -633,10 +729,12 @@ class Engine(BaseEngine):
             None,
         )
         if free is None:
-            return
+            return False
 
         frame.paste(free, mask=painted)
         palette[free * 3 : free * 3 + 3] = [clear] * 3
+
+        return True
 
     def get_exif_copyright(self):
         exif = self.image.info.get("exif")
