@@ -1249,6 +1249,9 @@ class Engine(BaseEngine):
         if FORMATS.get(ext) in ("WEBP", "AVIF", "HEIF"):
             self._promote_colorkey()
 
+        if quality is None:
+            quality = self.context.config.QUALITY
+
         options = {"quality": quality}
 
         if ext in (".jpg", ".jpeg"):
@@ -1263,37 +1266,22 @@ class Engine(BaseEngine):
 
             if self.image.mode != "RGB":
                 self.image = self._rgb_over_colorkey()
-            else:
-                subsampling_config = (
-                    self.context.config.PILLOW_JPEG_SUBSAMPLING
-                )
-                qtables_config = self.context.config.PILLOW_JPEG_QTABLES
 
-                if (
-                    subsampling_config is not None
-                    or qtables_config is not None
-                ):
-                    # can't use 'keep' here as Pillow would try to extract
-                    # qtables/subsampling and fail
-                    options["quality"] = 0
+            subsampling, qtables = self._jpeg_subsampling_and_qtables()
 
-                    orig_subsampling = self.subsampling
-                    orig_qtables = self.qtables
+            if subsampling is not None:
+                options["subsampling"] = subsampling
 
-                    if (
-                        subsampling_config == "keep"
-                        or subsampling_config is None
-                    ) and (orig_subsampling is not None):
-                        options["subsampling"] = orig_subsampling
-                    else:
-                        options["subsampling"] = subsampling_config
+            if qtables is not None:
+                options["qtables"] = qtables
 
-                    if (
-                        qtables_config == "keep" or qtables_config is None
-                    ) and (orig_qtables and 2 <= len(orig_qtables) <= 4):
-                        options["qtables"] = orig_qtables
-                    else:
-                        options["qtables"] = qtables_config
+            if qtables is not None or (
+                subsampling is not None and quality == "keep"
+            ):
+                # Pillow scales the tables by the quality it gets, and writes
+                # them as they are when it gets none. Its "keep" takes the
+                # subsampling from the image, not from here
+                del options["quality"]
 
         if (
             ext == ".png"
@@ -1302,9 +1290,6 @@ class Engine(BaseEngine):
             options["compress_level"] = (
                 self.context.config.PNG_COMPRESSION_LEVEL
             )
-
-        if options["quality"] is None:
-            options["quality"] = self.context.config.QUALITY
 
         if ext == ".avif":
             options["codec"] = self.context.config.AVIF_CODEC
@@ -1471,6 +1456,28 @@ class Engine(BaseEngine):
                 results = newresults
 
         return results
+
+    def _jpeg_subsampling_and_qtables(self):
+        subsampling = self.context.config.PILLOW_JPEG_SUBSAMPLING
+        qtables = self.context.config.PILLOW_JPEG_QTABLES
+
+        if subsampling is None and qtables is None:
+            return None, None
+
+        # Either setting keeps both from the source, unless the other one
+        # names a value. A source that is not a JPEG has neither, and is
+        # written as without the settings
+        if subsampling in ("keep", None):
+            subsampling = self.subsampling
+
+        if qtables in ("keep", None):
+            # The source chooses the ids of its tables, and Pillow only looks
+            # for the ones that count up from 0
+            qtables = [
+                table for _, table in sorted((self.qtables or {}).items())
+            ] or None
+
+        return subsampling, qtables
 
     def _encodable_extension(self, extension):
         if extension in (".heic", ".heif") and not HAVE_HEIF:

@@ -109,7 +109,9 @@ Config.define(
     "Specify subsampling behavior for Pillow (see `subsampling` \
               in http://pillow.readthedocs.org/en/latest/handbook/image-file-formats.html#jpeg)."
     'Be careful to use int for 0,1,2 and string for "4:4:4" notation. '
-    "Will ignore `quality`. Using `keep` will copy the original file's subsampling.",
+    "Using `keep` will copy the original file's subsampling. The original "
+    "file's qtables are copied too, unless PILLOW_JPEG_QTABLES sets others, "
+    "and `quality` is ignored when it has any.",
     "Imaging",
 )
 
@@ -118,7 +120,9 @@ Config.define(
     None,
     "Specify quantization tables for Pillow (see `qtables` \
               in http://pillow.readthedocs.org/en/latest/handbook/image-file-formats.html#jpeg). "
-    "Will ignore `quality`. Using `keep` will copy the original file's qtables.",
+    "Will ignore `quality`, unless `keep` finds no qtables in the original "
+    "file. Using `keep` will copy the original file's qtables. Its subsampling "
+    "is copied too, unless PILLOW_JPEG_SUBSAMPLING sets another.",
     "Imaging",
 )
 

@@ -167,8 +167,8 @@ class MaxBytesWithKeepQualityAndSourceTablesTestCase(KeepQualityTestCase):
     async def test_max_bytes_gives_what_keep_wrote_when_quality_is_ignored(
         self,
     ):
-        # The source's tables replace the quality of an RGB image only, and
-        # the grayscale one becomes RGB when "keep" writes it
+        # The source's tables replace the quality, and the grayscale image
+        # becomes RGB when "keep" writes it
         for name, filters in (("RGB", []), ("grayscale", ["grayscale()"])):
             with self.subTest(image=name):
                 await self.assert_stays_as_written("", filters, "image.jpg")
