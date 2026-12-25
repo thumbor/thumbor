@@ -174,6 +174,69 @@ class FormatFilterTestCase(FilterTestCase):
         assert "filter.format.rejected" in counted
         assert "filter.format.error" not in counted
 
+    @gen_test
+    async def test_gif_with_gifv_among_the_filters_keeps_its_format(self):
+        def gif_with_gifv(context):
+            context.request.extension = ".gif"
+            context.request.filters = "gifv(webm):format(webp)"
+            context.request.format = None
+
+        await self.get_filtered(
+            "source.jpg",
+            "thumbor.filters.format",
+            "format(webp)",
+            gif_with_gifv,
+        )
+
+        assert self.context.request.format is None
+
+    @gen_test
+    async def test_gif_with_gifv_in_an_argument_is_converted(self):
+        def gif_with_gifv_in_a_url(context):
+            context.request.extension = ".gif"
+            context.request.filters = "watermark(gifv.png,0,0,50):format(webp)"
+
+        await self.get_filtered(
+            "source.jpg",
+            "thumbor.filters.format",
+            "format(webp)",
+            gif_with_gifv_in_a_url,
+        )
+
+        assert self.context.request.format == "webp"
+
+    @gen_test
+    async def test_other_source_with_gifv_among_the_filters_is_converted(self):
+        def jpeg_with_gifv(context):
+            context.request.extension = ".jpg"
+            context.request.filters = "gifv():format(webp)"
+
+        await self.get_filtered(
+            "source.jpg",
+            "thumbor.filters.format",
+            "format(webp)",
+            jpeg_with_gifv,
+        )
+
+        assert self.context.request.format == "webp"
+
+    @gen_test
+    async def test_gif_with_gifv_is_not_a_conversion_to_reject(self):
+        def gif_with_gifv(context):
+            context.config.FORMAT_FILTER_ALLOWED_CONVERSIONS = {"gif": ["gif"]}
+            context.request.extension = ".gif"
+            context.request.filters = "gifv():format(webp)"
+            context.request.format = None
+
+        await self.get_filtered(
+            "source.jpg",
+            "thumbor.filters.format",
+            "format(webp)",
+            gif_with_gifv,
+        )
+
+        assert self.context.request.format is None
+
 
 @pytest.mark.parametrize(
     "image_format,expected",

@@ -112,6 +112,31 @@ class ImageOperationsWithGifVTestCase(BaseImagingTestCase):
                 assert response.headers["Content-Type"] == "video/mp4"
 
     @gen_test
+    async def test_should_convert_gif_to_video_whatever_format_is_asked(self):
+        for url, video in (
+            ("filters:gifv():format(webp)/animated.gif", "video/mp4"),
+            ("filters:format(png):gifv(webm)/animated.gif", "video/webm"),
+            (
+                "filters:gifv():format(jpeg)/animated-one-frame.gif",
+                "video/mp4",
+            ),
+        ):
+            with self.subTest(url=url):
+                response = await self.async_fetch(f"/unsafe/{url}")
+
+                assert response.code == 200
+                assert response.headers["Content-Type"] == video
+
+    @gen_test
+    async def test_should_convert_other_source_to_the_format_with_gifv(self):
+        response = await self.async_fetch(
+            "/unsafe/filters:gifv():format(webp)/image.jpg"
+        )
+
+        assert response.code == 200
+        assert response.headers["Content-Type"] == "image/webp"
+
+    @gen_test
     async def test_should_tell_optimizers_the_format_the_engine_wrote(self):
         with (
             mock.patch.multiple(

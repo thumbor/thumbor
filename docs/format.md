@@ -11,6 +11,9 @@ The `FORMAT_FILTER_ALLOWED_CONVERSIONS` option can limit the output formats
 allowed for each source format; see {doc}`configuration`. A conversion it does
 not allow is answered with `400 Bad Request`.
 
+On a GIF with `gifv()` among the filters this filter does nothing, so that the
+request is answered with the video; see {doc}`gifv`.
+
 ## Arguments
 
 - `image-format` - The output format of the resulting image.
