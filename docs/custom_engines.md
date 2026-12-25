@@ -68,6 +68,13 @@ features it supports. These can include `gen_image`, `rotate`,
 paired with configuration that prevents the corresponding feature from being
 selected.
 
+A GIF is the exception. Up to 7.8.0 the filters that run after the image is
+cropped and resized were not applied to one, so when such a filter reaches an
+operation that raises `NotImplementedError`, as the ones `BaseEngine` only
+declares do, thumbor logs a warning, skips that filter and runs the next ones.
+What the filter had changed before that operation stays. Any other source
+answers with the error.
+
 The active request and configuration are available through `self.context`.
 Thumbor creates a new engine for every request and does not call `cleanup()`
 when the request ends; it only runs for the server context's engine at

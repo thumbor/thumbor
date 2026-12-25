@@ -14,6 +14,8 @@ import time
 
 import tornado.web
 
+from thumbor.utils import logger
+
 BUILTIN_FILTERS = [
     "thumbor.filters.brightness",
     "thumbor.filters.colorize",
@@ -128,14 +130,23 @@ class FiltersRunner:
     def __init__(self, filter_instances):
         self.filter_instances = filter_instances
 
-    async def apply_filters(self, phase):
+    async def apply_filters(self, phase, skip_unimplemented=False):
         filters = self.filter_instances.get(phase, None)
         if not filters:
             return None
 
         while filters:
             filter_to_run = filters.pop(0)
-            await filter_to_run.run()
+            try:
+                await filter_to_run.run()
+            except NotImplementedError:
+                if not skip_unimplemented:
+                    raise
+                logger.warning(
+                    "[Filters] %s skipped: the engine does not implement "
+                    "what it needs",
+                    filter_to_run.runnable_method.filter_data["name"],
+                )
 
 
 class BaseFilter:
