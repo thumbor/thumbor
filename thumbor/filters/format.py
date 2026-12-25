@@ -36,6 +36,10 @@ def get_allowed_conversions(conversions, source_extension):
 class Filter(BaseFilter):
     @filter_method(BaseFilter.String)
     async def format(self, file_format):
+        if self.is_gif_for_gifv():
+            logger.debug("Format left to gifv(): %s", file_format.lower())
+            return
+
         self.validate_conversion(file_format)
 
         if file_format.lower() not in ALLOWED_FORMATS:
@@ -86,4 +90,16 @@ class Filter(BaseFilter):
             "FORMAT_FILTER_ALLOWED_CONVERSIONS",
             source_extension,
             file_format,
+        )
+
+    def is_gif_for_gifv(self):
+        # The gifv optimizer only makes its video from the bytes of a GIF,
+        # and up to 7.8.0 format() left them as they were. The optimizer
+        # looks for "gifv" anywhere in the filters, but in the argument of
+        # another filter it asks for no video
+        request = self.context.request
+
+        return getattr(request, "extension", None) == ".gif" and any(
+            entry.startswith("gifv(")
+            for entry in (request.filters or "").split("):")
         )

@@ -40,6 +40,11 @@ or use explicitly specify webm
 http://localhost:8888/unsafe/filters:gifv(webm)/http://localhost/livingroom.gif
 ```
 
+The video is always made from the GIF, so the `format()` filter is not applied
+to a GIF that has `gifv()` among its filters, whatever their order.
+`filters:gifv():format(webp)` is answered with the mp4, and with the GIF when
+this optimizer is not enabled.
+
 Because videos (in mp4 or webm format) cannot contain alpha transparency a
 background color will be automatically added. The default color is white. You
 can also specify a background color:
