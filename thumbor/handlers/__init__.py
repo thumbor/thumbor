@@ -1067,8 +1067,8 @@ class BaseHandler(tornado.web.RequestHandler):
             results = engine.read(extension, quality)
 
             if results == initial_results:
-                # The encoder ignores quality, as read_multiple() and RGB JPEG
-                # with PILLOW_JPEG_QTABLES or PILLOW_JPEG_SUBSAMPLING do
+                # The encoder ignores quality, as read_multiple() does, and as
+                # Pillow does for a JPEG that is given its tables
                 return fallback
 
         prev_result = results
