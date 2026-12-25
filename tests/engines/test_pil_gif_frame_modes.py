@@ -18,10 +18,16 @@ from tests.base import AVIF_AVAILABLE, HEIF_AVAILABLE
 from tests.handlers.test_gif_format_transparency import TABLE, l_shaped_gif
 from thumbor.config import Config
 from thumbor.context import Context
-from thumbor.engines.pil import Engine, _gif_with_a_palette_for_every_frame
+from thumbor.engines.pil import (
+    Engine,
+    _gif_gray_canvas_clear_level,
+    _gif_with_a_palette_for_every_frame,
+    _gif_with_whole_gray_ramps,
+)
 
 # Pillow reads this color table as no palette
 GRAYS = tuple((level,) * 3 for level in range(256))
+FEW_GRAYS = GRAYS[:4]
 COLORS = TABLE * 64
 SHAPE, OUTSIDE = (12, 6), (20, 10)
 
@@ -256,3 +262,176 @@ def test_png_keeps_the_gray_of_a_frame_after_a_gray_one(transparent):
         (90, 90, 90, 255),
         (200, 200, 200, 255),
     ]
+
+
+def gray_gif(*frames, **options):
+    return l_shaped_gif(frames, local_tables=True, **options)
+
+
+def with_no_global_table(data):
+    size = 3 << ((data[10] & 7) + 1)
+    return (
+        data[:10] + bytes([data[10] & 0x78]) + data[11:13] + data[13 + size :]
+    )
+
+
+def loaded(data):
+    engine = Engine(Context(config=Config()))
+    engine.load(data, ".gif")
+    return [
+        (
+            frame.image.mode,
+            frame.image.tobytes(),
+            frame.image.getpalette(),
+            frame.image.info.get("transparency"),
+        )
+        for frame in engine.frame_engines()
+    ]
+
+
+def loaded_with_one_decode(data):
+    with mock.patch(
+        "thumbor.engines.pil._gif_gray_canvas_clear_level", return_value=None
+    ):
+        return loaded(data)
+
+
+@pytest.mark.parametrize(
+    "data, level",
+    (
+        (gray_gif((GRAYS, 50, 90), (GRAYS, None, 200)), 50),
+        (gray_gif((GRAYS, 50, 90), (GRAYS, 7, 200)), 50),
+        (gray_gif((GRAYS, 0, 90), (GRAYS, None, 200)), 0),
+        (with_no_global_table(gray_gif((GRAYS, 5, 1), (GRAYS, 7, 2))), 5),
+        # One transparent entry for every frame, or none for the first one
+        (gray_gif((GRAYS, 50, 90), (GRAYS, 50, 200)), None),
+        (gray_gif((GRAYS, None, 90), (GRAYS, 7, 200)), None),
+        # A palette for some frame
+        (gray_gif((GRAYS, 50, 90), (COLORS, None, 200)), None),
+        (gray_gif((COLORS, 50, 90), (GRAYS, None, 200)), None),
+        # No global table, so the background is the clear entry 0
+        (with_no_global_table(gray_gif((GRAYS, 0, 1), (GRAYS, 7, 2))), None),
+        (gray_gif((GRAYS, 50, 90), (GRAYS, None, 200))[:-40], None),
+    ),
+)
+def test_the_clear_level_of_a_gif_with_no_palette(data, level):
+    assert _gif_gray_canvas_clear_level(data) == level
+
+
+@pytest.mark.parametrize("extension", FORMATS)
+@pytest.mark.parametrize("other_entry", (None, 7))
+def test_gray_painted_with_the_clear_level_stays_opaque(
+    extension, other_entry
+):
+    # No frame has a palette. The second one names another transparent
+    # entry, or none, and paints its background with entry 50, the one the
+    # first frame left clear
+    engine = load((GRAYS, 50, 90), (GRAYS, other_entry, 200), canvas=50)
+
+    written = written_frames(engine, extension)
+
+    assert [frame.getpixel(OUTSIDE)[3] < 128 for frame in written] == [
+        True,
+        False,
+    ]
+    assert [frame.getpixel(SHAPE)[3] < 128 for frame in written] == [False] * 2
+
+
+@pytest.mark.parametrize("level", (0, 50))
+def test_png_shows_the_gray_painted_with_the_clear_level(level):
+    engine = load((GRAYS, level, 90), (GRAYS, None, 200), canvas=level)
+
+    first, second = written_frames(engine, ".png")
+
+    assert first.getpixel(OUTSIDE)[3] == 0
+    assert second.getpixel(OUTSIDE) == (level, level, level, 255)
+    assert [frame.getpixel(SHAPE) for frame in (first, second)] == [
+        (90, 90, 90, 255),
+        (200, 200, 200, 255),
+    ]
+
+
+def test_png_shows_the_gray_painted_with_a_clear_level_past_the_table():
+    # Entry 50 has no color in a table of four grays. Pillow shows the gray
+    # of its value when it reads no palette, and black when it reads one
+    engine = load((FEW_GRAYS, 50, 90), (FEW_GRAYS, None, 200), canvas=50)
+
+    first, second = written_frames(engine, ".png")
+
+    assert first.getpixel(OUTSIDE)[3] == 0
+    assert second.getpixel(OUTSIDE) == (50, 50, 50, 255)
+
+
+@pytest.mark.parametrize("global_table", (True, False))
+def test_every_gray_ramp_gets_its_256_levels(global_table):
+    few, whole = (
+        gray_gif((grays, 5, 1), (grays, 7, 2)) for grays in (FEW_GRAYS, GRAYS)
+    )
+    if not global_table:
+        few, whole = with_no_global_table(few), with_no_global_table(whole)
+
+    assert _gif_with_whole_gray_ramps(
+        few
+    ) == _gif_with_a_palette_for_every_frame(whole)
+
+
+@pytest.mark.parametrize("extension", FORMATS)
+@pytest.mark.parametrize("level", (0, 1, 50))
+def test_what_pillow_clears_to_the_background_stays_clear(extension, level):
+    # The second frame names no transparent entry, so Pillow paints the
+    # background entry, 0, when it clears it. The third one leaves that
+    # as it is
+    engine = load(
+        (GRAYS, level, 90), (GRAYS, None, 200), (GRAYS, 7, 90), canvas=None
+    )
+
+    written = written_frames(engine, extension)
+
+    assert [frame.getpixel(OUTSIDE)[3] < 128 for frame in written] == [
+        True,
+        False,
+        True,
+    ]
+
+
+def test_gray_frame_that_paints_no_clear_level_is_loaded_as_before():
+    data = gray_gif((GRAYS, 50, 90), (GRAYS, 7, 200))
+
+    assert loaded(data) == loaded_with_one_decode(data)
+
+
+def test_gray_frames_with_one_clear_entry_are_decoded_once():
+    with mock.patch.object(Engine, "_gif_pixels_painted_with") as decode_again:
+        load((GRAYS, 50, 90), (GRAYS, 50, 200), canvas=50)
+
+    decode_again.assert_not_called()
+
+
+def test_gray_frame_with_no_level_to_spare_is_loaded_as_before():
+    every_level = Image.frombytes("L", (32, 16), bytes(range(256)) * 2)
+    data = gray_gif((GRAYS, 0, 90)).removesuffix(b";")
+    data += b"".join(
+        GifImagePlugin.getdata(every_level, include_color_table=True)
+    )
+
+    assert loaded(data + b";") == loaded_with_one_decode(data + b";")
+
+
+def test_gray_frames_are_loaded_as_before_when_no_decode_tells_them_apart():
+    data = gray_gif((GRAYS, 50, 90), (GRAYS, None, 200), canvas=50)
+
+    with mock.patch(
+        "thumbor.engines.pil._gif_with_whole_gray_ramps",
+        side_effect=ValueError,
+    ):
+        frames = loaded(data)
+
+    assert frames == loaded_with_one_decode(data)
+
+
+def test_clear_level_0_with_no_global_table_is_loaded_as_before():
+    data = with_no_global_table(
+        gray_gif((GRAYS, 0, 90), (GRAYS, None, 200), canvas=0)
+    )
+
+    assert loaded(data) == loaded_with_one_decode(data)
