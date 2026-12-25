@@ -15,6 +15,7 @@ from tempfile import mkdtemp
 from zlib import compress, crc32
 
 from PIL import Image
+from PIL import __version__ as PILLOW_VERSION
 from tornado.testing import gen_test
 
 from tests.base import TestCase, skip_unless_avif, skip_unless_heif
@@ -36,6 +37,11 @@ DEEP_KEY_LIKE_BLACK = (0x0100, 0, 0)
 LOW_KEY, READ_AS_LOW_KEY = (1, 0, 0), (0x0100, 0, 0)
 # The writers are lossy
 TOLERANCE = 16
+# Pillow before 12.1 reads the white colorkey of a 1-bit PNG as a sample no
+# pixel has, and shows the image opaque
+SEES_A_WHITE_COLORKEY = tuple(
+    int(part) for part in PILLOW_VERSION.split(".")[:2]
+) >= (12, 1)
 
 
 def png(image, **options):
@@ -142,8 +148,18 @@ SOURCES = {
 }
 
 
+def has_a_white_colorkey(image):
+    return image.mode == "1" and image.info.get("transparency") == 1
+
+
+def white_pixels(image):
+    return image.convert("L").tobytes()
+
+
 def transparent_pixels(data):
     with Image.open(BytesIO(data)) as image:
+        if not SEES_A_WHITE_COLORKEY and has_a_white_colorkey(image):
+            return white_pixels(image)
         alpha = image.convert("RGBA").getchannel("A")
 
     return alpha.point(lambda value: 255 * (value < 128)).tobytes()
