@@ -433,12 +433,15 @@ class BaseHandler(tornado.web.RequestHandler):
             req.crop["bottom"] = new_crops[3]
 
     async def after_transform(self):
-        if (
-            self.context.request.extension != ".gif"
-            or not self.context.config.USE_GIFSICLE_ENGINE
-        ):
+        is_gif = self.context.request.extension == ".gif"
+
+        if not (is_gif and self.context.config.USE_GIFSICLE_ENGINE):
+            # Up to 7.8.0 these filters did not run on a GIF. An engine
+            # outside thumbor may keep one without access to its pixels, as
+            # the gifsicle engine does, and then only some of them can run
             await self.filters_runner.apply_filters(
-                thumbor.filters.PHASE_POST_TRANSFORM
+                thumbor.filters.PHASE_POST_TRANSFORM,
+                skip_unimplemented=is_gif,
             )
 
         await self.finish_request()

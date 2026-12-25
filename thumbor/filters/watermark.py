@@ -217,7 +217,7 @@ class Filter(BaseFilter):
             self.on_image_ready(buffer)
 
         except Exception as error:
-            if isinstance(error, tornado.web.HTTPError):
+            if isinstance(error, (tornado.web.HTTPError, NotImplementedError)):
                 raise error
             logger.warning("bad watermark")
             raise tornado.web.HTTPError(500)

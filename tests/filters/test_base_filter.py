@@ -310,6 +310,69 @@ class RunnerWithParametersFilterTestCase(BaseFilterTestCase):
         assert filter_order == ["aaaa", "bbb"]
 
 
+class UnimplementedFilter(BaseFilter):
+    @filter_method()
+    async def my_unimplemented_filter(self):
+        raise NotImplementedError()
+
+
+class BrokenFilter(BaseFilter):
+    @filter_method()
+    async def my_broken_filter(self):
+        raise ValueError("boom")
+
+
+class SkipUnimplementedFiltersTestCase(BaseFilterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.factory = FiltersFactory(
+            [UnimplementedFilter, BrokenFilter, StringFilter]
+        )
+
+    def get_runner_for(self, filters):
+        return self.factory.create_instances(self.context, filters)
+
+    @gen_test
+    async def test_unimplemented_filter_fails_by_default(self):
+        runner = self.get_runner_for("my_unimplemented_filter()")
+
+        with pytest.raises(NotImplementedError):
+            await runner.apply_filters(thumbor.filters.PHASE_POST_TRANSFORM)
+
+    @gen_test
+    async def test_unimplemented_filter_is_skipped_when_asked(self):
+        runner = self.get_runner_for(
+            "my_unimplemented_filter():my_string_filter(after)"
+        )
+        left = runner.filter_instances[thumbor.filters.PHASE_POST_TRANSFORM]
+        ran = []
+
+        with (
+            patch.object(
+                StringFilter, "run", autospec=True, side_effect=ran.append
+            ),
+            self.assertLogs("thumbor", "WARNING") as logs,
+        ):
+            await runner.apply_filters(
+                thumbor.filters.PHASE_POST_TRANSFORM, skip_unimplemented=True
+            )
+
+        assert len(ran) == 1
+        assert not left
+        assert any(
+            "my_unimplemented_filter skipped" in line for line in logs.output
+        )
+
+    @gen_test
+    async def test_other_failure_is_not_skipped(self):
+        runner = self.get_runner_for("my_broken_filter()")
+
+        with pytest.raises(ValueError):
+            await runner.apply_filters(
+                thumbor.filters.PHASE_POST_TRANSFORM, skip_unimplemented=True
+            )
+
+
 class WithOneValidParamFilterTestCase(BaseFilterTestCase):
     def get_runner(self):
         return self.factory.create_instances(
