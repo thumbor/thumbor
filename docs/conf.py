@@ -27,6 +27,9 @@ from datetime import datetime
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 )
+sys.path.insert(
+    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_ext")
+)
 
 import thumbor  # isort:skip
 
@@ -44,6 +47,7 @@ extensions = [
     "sphinx.ext.doctest",
     "sphinx.ext.coverage",
     "sphinx.ext.viewcode",
+    "thumbor_settings",
 ]
 
 myst_enable_extensions = [

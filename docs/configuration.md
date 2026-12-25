@@ -32,6 +32,8 @@ thumbor-config > ./thumbor.conf
 This command writes to standard output. Shell redirection creates or replaces
 the destination file; it does not merge with an existing configuration.
 
+{doc}`settings` lists every built-in setting with its default value.
+
 (override-config-through-environment-variable)=
 ## Override configuration through environment variables
 
@@ -1151,3 +1153,6 @@ The generated file is the authoritative list of built-in settings, defaults,
 aliases and descriptions for that installed version. Keep custom Python code,
 plugin settings and local overrides in your own `thumbor.conf`; regenerating
 the template overwrites the destination selected by shell redirection.
+
+{doc}`settings` shows the same list for the version this documentation
+describes.
