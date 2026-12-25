@@ -25,6 +25,7 @@ from thumbor.engines.pil import Engine
 COLORS = [(level, 255 - level, 128) for level in range(256)]
 GRAYS = list(range(100, 148))
 CLEAR = (0, 0, 0, 0)
+FAINT = 3
 GIF, PNG = "image/gif", "image/png"
 COMMENT = b"a comment"
 COPYRIGHT_TAG, COPYRIGHT = 0x8298, "ACME"
@@ -128,9 +129,10 @@ def color_table():
 
 def faint_and_clear():
     # Pillow's quantizer merges these faint pixels with the clear ones, in
-    # an entry that is left with some alpha, so it draws all of them
+    # an entry that is left with some alpha, so its GIF writer finds no
+    # transparent entry and draws all of them
     pixels = [
-        COLORS[position * 3 % 10] + ((255, 0, 3, 128)[position % 4],)
+        COLORS[position * 3 % 10] + ((255, 0, FAINT, 128)[position % 4],)
         for position in range(256)
     ]
     return rows(*[pixels[line * 32 : line * 32 + 32] for line in range(8)])
@@ -290,25 +292,18 @@ class ExactPaletteWithAlphaTestCase(TestCase):
         assert answer.getpalette()[entry * 3 : entry * 3 + 3] == [0, 0, 9]
 
     @gen_test
-    async def test_gif_draws_in_one_color_the_clear_pixels_that_pillow_draws(
-        self,
-    ):
+    async def test_gif_clears_the_clear_pixels_that_pillow_draws(self):
         name = "faint_and_clear.png"
-        clear = (
+        drawn = (
             SOURCES[name]
             .getchannel("A")
-            .point(lambda level: 0 if level else 255)
+            .point(lambda level: 255 if level > FAINT else 0)
         )
 
         answer = await self.answer(f"filters:format(gif)/{name}", GIF)
 
-        assert "transparency" not in answer.info
-        colors = answer.convert("RGB").getcolors(256)
-        assert len(colors) == 10
-        under = Image.composite(
-            answer.convert("RGB"), Image.new("RGB", answer.size), clear
-        )
-        assert len(under.getcolors()) == 2
+        assert drawn_by_pillow(SOURCES[name]).getextrema() == (255, 255)
+        assert shown(answer) == shown(SOURCES[name], drawn)
 
     @gen_test
     async def test_gif_keeps_its_comment(self):
