@@ -11,6 +11,10 @@ on:
 permissions:
   checks: write # to create new checks (coverallsapp/github-action)
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
     permissions:
