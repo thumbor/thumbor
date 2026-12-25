@@ -858,7 +858,7 @@ class BaseHandler(tornado.web.RequestHandler):
                             self.set_status(304)
                             self.finish()
 
-                            return
+                            return True
 
                     self.set_header(
                         "Last-Modified",
@@ -871,9 +871,16 @@ class BaseHandler(tornado.web.RequestHandler):
                     "Last-Updated headers support is disabled."
                 )
 
+        return False
+
     async def finish_request(self, result_from_storage=None):
         if result_from_storage is not None:
-            await self._process_result_from_storage(result_from_storage)
+            not_modified = await self._process_result_from_storage(
+                result_from_storage
+            )
+
+            if not_modified:
+                return
 
             _, content_type = self.define_image_type(
                 self.context, result_from_storage

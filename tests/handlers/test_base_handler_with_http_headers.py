@@ -154,6 +154,25 @@ class ImageOperationsWithLastModifiedTestCase(BaseImagingTestCase):
         assert response.code == 304
 
     @gen_test
+    async def test_304_with_last_modified_is_the_whole_answer(self):
+        self.write_image()
+
+        with self.assertNoLogs("thumbor", "ERROR"):
+            response = await self.async_fetch(
+                "/_wIUeSaeHw8dricKG2MGhqu5thk=/smart/image.jpg",
+                headers={
+                    "If-Modified-Since": (
+                        datetime.utcnow() + timedelta(days=1)
+                    )
+                    .replace(tzinfo=pytz.utc)
+                    .strftime("%a, %d %b %Y %H:%M:%S GMT"),
+                },
+            )
+
+        assert response.code == 304
+        assert response.body == b""
+
+    @gen_test
     async def test_can_get_image_with_last_modified(self):
         self.write_image()
         response = await self.async_fetch(
@@ -168,3 +187,4 @@ class ImageOperationsWithLastModifiedTestCase(BaseImagingTestCase):
 
         assert response.code == 200
         assert "Last-Modified" in response.headers
+        assert response.body == default_image()
