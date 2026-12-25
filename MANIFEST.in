@@ -15,6 +15,7 @@ recursive-exclude thumbor *.so
 
 include LICENSE README.md CHANGELOG uv.lock
 recursive-include docs *
+recursive-exclude docs *.pyc
 prune docs/_build
 
 include redis.conf Makefile requirements thumbor.key
