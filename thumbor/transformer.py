@@ -232,12 +232,9 @@ class Transformer:
             dict(point, x=int(point["x"]) + left, y=int(point["y"]) + top)
         )
 
-    def _focal_point_to_store(self, point, given):
-        # A point the request gave, as focal() does, was not measured in what
-        # the trim left of the image and is stored as it always was
+    def _focal_point_to_store(self, point):
         stored = point.to_dict()
-        if all(point is not known for known in given):
-            stored["trim_left"], stored["trim_top"] = self.trim_origin
+        stored["trim_left"], stored["trim_top"] = self.trim_origin
 
         return stored
 
@@ -259,17 +256,21 @@ class Transformer:
                     self._focal_point_from(point)
                 )
 
-        if (
-            self.context.request.focal_points
-            and self.context.modules.storage
-            and not points_from_storage
-        ):
-            storage = self.context.modules.storage
-            points = []
-            for point in self.context.request.focal_points:
-                points.append(self._focal_point_to_store(point, given))
+        if points_from_storage or not self.context.modules.storage:
+            return
 
-            await storage.put_detector_data(self.smart_storage_key, points)
+        # What is stored is read by every request of the image, and a point
+        # the request gave, as focal() does, speaks only for that request
+        given_ids = {id(point) for point in given}
+        found = [
+            self._focal_point_to_store(point)
+            for point in self.context.request.focal_points
+            if id(point) not in given_ids
+        ]
+        if found:
+            await self.context.modules.storage.put_detector_data(
+                self.smart_storage_key, found
+            )
 
     async def do_image_operations(self):
         """
