@@ -7,8 +7,10 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2026 Marcelo Jorge Vieira <metal@alucinados.com>
 
+from io import BytesIO
 from os.path import join
 
+from PIL import Image, ImageSequence
 from tornado.testing import gen_test
 
 from tests.handlers.test_base_handler import BaseImagingTestCase
@@ -20,6 +22,16 @@ RED = (255, 0, 0, 255)
 BLUE = (0, 0, 255, 255)
 # Next to each other only when the SVG is drawn at this size, not enlarged
 MIDDLE = ((399, 200), (400, 200))
+DARK_BLUE = (0, 0, 153)
+DARK_RED = (153, 0, 0)
+
+
+def main_color_of_each_frame(buffer):
+    with Image.open(BytesIO(buffer)) as image:
+        return [
+            max(frame.convert("RGB").getcolors(frame.width * frame.height))[1]
+            for frame in ImageSequence.Iterator(image)
+        ]
 
 
 class ImageOperationsWithDelegatingEngineTestCase(BaseImagingTestCase):
@@ -59,3 +71,39 @@ class ImageOperationsWithDelegatingEngineTestCase(BaseImagingTestCase):
 
         assert size == (800, 400)
         assert pixels == [RED, BLUE]
+
+    @gen_test
+    async def test_filter_reaches_each_frame_of_an_animated_gif(self):
+        response = await self.async_fetch(
+            "/unsafe/filters:brightness(-40)/animated.gif"
+        )
+
+        assert response.code == 200
+        assert main_color_of_each_frame(response.body) == [
+            DARK_BLUE,
+            DARK_RED,
+        ]
+
+    @gen_test
+    async def test_filter_reaches_each_resized_frame_of_an_animated_gif(self):
+        response = await self.async_fetch(
+            "/unsafe/50x50/filters:brightness(-40)/animated.gif"
+        )
+
+        assert response.code == 200
+        assert main_color_of_each_frame(response.body) == [
+            DARK_BLUE,
+            DARK_RED,
+        ]
+
+    @gen_test
+    async def test_jpeg_format_keeps_an_animated_gif_animated(self):
+        for image_format in ("jpeg", "jpg"):
+            with self.subTest(image_format=image_format):
+                response = await self.async_fetch(
+                    f"/unsafe/filters:format({image_format})/animated.gif"
+                )
+
+                assert response.code == 200
+                assert response.headers["Content-Type"] == "image/gif"
+                assert len(main_color_of_each_frame(response.body)) == 2

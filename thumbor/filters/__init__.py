@@ -225,13 +225,11 @@ class BaseFilter:
         filter_name = self.runnable_method.filter_data["name"]
         start = time.perf_counter()
 
-        if self.engine:
-            if self.engine.is_multiple():
-                engines_to_run = self.engine.frame_engines()
-            else:
-                engines_to_run = [self.engine]
-        else:
-            engines_to_run = [None]
+        # is_multiple() is not asked: an engine that hands its image to
+        # another one answers it for itself, and the operations already
+        # went to the engines of the frames that the other one holds
+        frames = getattr(self.engine, "multiple_engine", None)
+        engines_to_run = frames.frame_engines if frames else [self.engine]
 
         results = []
         try:

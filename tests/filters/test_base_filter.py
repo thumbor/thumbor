@@ -458,12 +458,9 @@ class FilterMethodMetricsTestCase(TestCase):
         context.metrics = MagicMock()
 
         if multiple:
-            context.modules.engine.is_multiple = lambda: True
-            context.modules.engine.frame_engines = lambda: [
-                MagicMock() for _ in range(frame_count)
-            ]
-        else:
-            context.modules.engine.is_multiple = lambda: False
+            context.modules.engine.multiple_engine = MagicMock(
+                frame_engines=[MagicMock() for _ in range(frame_count)]
+            )
 
         return context
 
@@ -624,3 +621,42 @@ class FilterMethodMetricsTestCase(TestCase):
         instance = _SafeFilter("safe_filter(7)", context)
 
         await instance.run()
+
+
+class EnginesOfAFilterTestCase(TestCase):
+    def get_filter(self, engine):
+        class _SeenEngineFilter(BaseFilter):
+            @filter_method()
+            async def seen_engine(self):
+                return self.engine
+
+        _SeenEngineFilter.__module__ = "thumbor.filters.seen_engine"
+        _SeenEngineFilter.pre_compile()
+        cfg = Config()
+        importer = Importer(cfg)
+        importer.import_modules()
+        context = Context(config=cfg, importer=importer)
+        context.modules.engine = engine
+        return _SeenEngineFilter("seen_engine()", context)
+
+    @gen_test
+    async def test_runs_on_the_frames_of_an_engine_that_is_not_multiple(self):
+        frames = [MagicMock(), MagicMock()]
+        engine = MagicMock(
+            is_multiple=lambda: False,
+            multiple_engine=MagicMock(frame_engines=frames),
+        )
+
+        assert await self.get_filter(engine).run() == frames
+
+    @gen_test
+    async def test_runs_on_a_multiple_engine_that_has_no_frames(self):
+        engine = MagicMock(is_multiple=lambda: True, multiple_engine=None)
+
+        assert await self.get_filter(engine).run() == [engine]
+
+    @gen_test
+    async def test_runs_on_an_engine_that_never_had_frames(self):
+        engine = MagicMock(spec=["is_multiple"])
+
+        assert await self.get_filter(engine).run() == [engine]

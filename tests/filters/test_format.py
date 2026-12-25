@@ -41,6 +41,17 @@ class FormatFilterTestCase(FilterTestCase):
         )
         assert self.context.request.format == "webp"
 
+    @gen_test
+    async def test_jpeg_is_ignored_for_a_gif_the_engine_keeps_whole(self):
+        instance = self.get_filter("thumbor.filters.format", "format(jpeg)")
+        self.context.request.engine = MagicMock(
+            extension=".gif", is_multiple=lambda: True, multiple_engine=None
+        )
+
+        await instance.run()
+
+        assert self.context.request.format is None
+
     async def assert_conversion_rejected(self, params, config_context):
         with self.assertRaises(HTTPError) as error:
             await self.get_filtered(

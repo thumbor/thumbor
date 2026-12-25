@@ -21,6 +21,9 @@ class Engine:
         self.engine = PilEngine(self.context)
         self.engine.load(buffer, extension)
 
+    def is_multiple(self):
+        return False
+
     def __getattr__(self, name):
         if self.__dict__.get("engine") is None:
             raise AttributeError(name)

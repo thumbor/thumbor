@@ -43,8 +43,7 @@ class Filter(BaseFilter):
             self.context.request.format = None
         elif (
             file_format.lower() in ("jpeg", "jpg")
-            and self.context.request.engine.is_multiple()
-            and self.context.request.engine.extension == ".gif"
+            and self.is_source_an_animated_gif()
         ):
             logger.debug(
                 "Format cannot hold multiple frames: %s", file_format.lower()
@@ -53,6 +52,16 @@ class Filter(BaseFilter):
         else:
             logger.debug("Format specified: %s", file_format.lower())
             self.context.request.format = file_format.lower()
+
+    def is_source_an_animated_gif(self):
+        engine = self.context.request.engine
+
+        # An engine that hands its image to another one can answer False to
+        # is_multiple() while the other one holds the frames
+        return engine.extension == ".gif" and (
+            engine.is_multiple()
+            or getattr(engine, "multiple_engine", None) is not None
+        )
 
     def validate_conversion(self, file_format):
         conversions = self.context.config.FORMAT_FILTER_ALLOWED_CONVERSIONS
