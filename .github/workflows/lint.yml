@@ -71,8 +71,13 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.11.19"
-      - name: Sync, compile, and run Pylint
-        run: make setup-ci pylint
+      - name: Sync and compile
+        run: make setup-ci compile_ext
+      - name: Load the compiled extensions
+        run: >-
+          .venv/bin/python -c
+          'import importlib, thumbor.ext;
+          [importlib.import_module(name) for name in thumbor.ext.BUILTIN_EXTENSIONS]'
   docs:
     runs-on: ubuntu-latest
     steps:

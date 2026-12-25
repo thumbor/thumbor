@@ -81,8 +81,8 @@ Other CLI entry points registered by the package:
 
   If you hit "Too many open files", run `ulimit -S -n 2048` first.
 
-- In CI, everything runs inside Docker across a Python 3.11–3.15 matrix via
-  GitHub Actions.
+- In CI, the tests run inside Docker across a Python 3.11–3.15 matrix via
+  GitHub Actions. Pylint runs once, on Python 3.11.
 
 ## Code style
 
