@@ -14,7 +14,9 @@ the {doc}`crop_and_resize_algorithms`.
 
 Using the original manual cropping points, this filter adds the cropped area
 (originally in the format `/LEFTxTOP:RIGHTxBOTTOM/`) as a focal point for the
-new image.
+new image. The point counts only for the request that carries it: with `smart`,
+it is weighed together with the points the detectors find, and it is not stored
+with them.
 
 For the new image, thumbor will use as the original the image URL that was the
 original for the segment with the manual cropping.

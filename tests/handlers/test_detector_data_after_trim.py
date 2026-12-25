@@ -13,12 +13,14 @@ from itertools import permutations
 from pathlib import Path
 from shutil import rmtree
 from tempfile import mkdtemp
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image, ImageOps
 from tornado.testing import gen_test
 
 from tests.base import TestCase
 from thumbor.config import Config
+from thumbor.detectors.feature_detector import Detector as FeatureDetector
 from thumbor.storages.file_storage import Storage as FileStorage
 
 NEAR, CLOSE = (255, 0, 0), (235, 0, 0)
@@ -34,12 +36,14 @@ VIEWS = {
     "trim:top-left:50/30x100/smart": (60, 20),
     "trim:top-left:500/30x120/smart": (0, 0),
 }
-FOCAL = "filters:focal(100x80:110x90):focal(120x30:130x40)"
-CENTERS = [(105, 85), (125, 35)]
-GIVEN = [
-    {"x": x, "y": y, "z": 100, "height": 10, "width": 10, "origin": "Explicit"}
-    for x, y in CENTERS
-]
+# What a request can give, and the centers of the points that adds
+GIVEN = {
+    "filters:focal(100x80:110x90):focal(120x30:130x40)": [
+        (105, 85),
+        (125, 35),
+    ],
+    "filters:extract_focal()/localhost/unsafe/100x80:110x90": [(105, 85)],
+}
 NOT_A_TRIM = (
     {},
     {"trim_left": 30},
@@ -186,23 +190,60 @@ class DetectorDataAfterTrimTestCase(TestCase):
                     assert await self.focal_points(view) == [(12, 40)]
 
     @gen_test
-    async def test_points_the_request_gave_are_stored_as_they_were(self):
-        for view, origin in VIEWS.items():
+    async def test_points_the_request_gave_are_not_stored(self):
+        for view in VIEWS:
             self.forget()
-            await self.inked(f"{view}/{FOCAL}")
-            stored = await self.stored()
-            trims = {
-                (point.get("trim_left"), point.get("trim_top"))
-                for point in stored
-            }
-            with self.subTest(view=view):
-                assert stored[: len(GIVEN)] == GIVEN
-                assert trims == {origin, (None, None)}
-            for reader in VIEWS:
-                with self.subTest(view=view, reader=reader):
-                    points = await self.focal_points(reader)
+            await self.inked(view)
+            found = await self.stored()
+            for given in GIVEN:
+                with self.subTest(given=given, view=view):
+                    self.forget()
+                    await self.inked(f"{view}/{given}")
 
-                    assert set(points) >= set(CENTERS)
+                    assert found
+                    assert await self.stored() == found
+
+    @gen_test
+    async def test_points_a_request_gave_do_not_reach_another_request(self):
+        for given in GIVEN:
+            for view in VIEWS:
+                self.forget()
+                alone = await self.focal_points(view)
+                self.forget()
+                await self.focal_points(f"{view}/{given}")
+                with self.subTest(given=given, view=view):
+                    assert await self.focal_points(view) == alone
+
+    @gen_test
+    async def test_a_request_counts_the_points_it_gave_once(self):
+        for given, centers in GIVEN.items():
+            for view in VIEWS:
+                self.forget()
+                first = await self.focal_points(f"{view}/{given}")
+                with self.subTest(given=given, view=view):
+                    counts = [first.count(center) for center in centers]
+
+                    assert counts == [1] * len(centers)
+                    assert await self.focal_points(f"{view}/{given}") == first
+
+    @gen_test
+    async def test_nothing_is_stored_when_only_the_request_gave_points(self):
+        # A queued detector answers with no points, and so does a local one
+        # that finds nothing
+        detect = AsyncMock(return_value=[])
+        with patch.object(FeatureDetector, "detect", detect):
+            for given, centers in GIVEN.items():
+                with self.subTest(given=given):
+                    self.forget()
+                    calls = detect.await_count
+                    points = await self.focal_points(f"30x120/smart/{given}")
+
+                    assert points == centers
+                    assert await self.stored() is None
+
+                    await self.focal_points("30x120/smart")
+
+                    assert detect.await_count == calls + 2
 
 
 class AnimatedDetectorDataAfterTrimTestCase(DetectorDataAfterTrimTestCase):

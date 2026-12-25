@@ -4,7 +4,9 @@ Usage: `focal(<left>x<top>:<right>x<bottom>)`
 
 ## Description
 
-This filter adds a focal point, which is used in later transforms.
+This filter adds a focal point, which is used in later transforms. The point
+counts only for the request that carries it: with `smart`, it is weighed
+together with the points the detectors find, and it is not stored with them.
 
 ## Arguments
 

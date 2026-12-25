@@ -73,6 +73,8 @@ detector in this list; `await self.next()` constructs and invokes the next one.
 Focal points produced by a detection run are cached in the configured
 `STORAGE` with `put_detector_data`, keyed by the image URL, and later requests
 read them back with `get_detector_data` instead of running the detectors.
+Only the points the detectors find are stored: one that a request gives, with
+the `focal()` or the `extract_focal()` filter, counts for that request alone.
 Each point the detectors find is stored with `trim_left` and `trim_top`, the
 corner of the image that the trim of its request left, so a request with
 another trim, or with none, moves the point into its own image. A point stored
