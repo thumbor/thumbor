@@ -885,18 +885,23 @@ class Engine(BaseEngine):
 
         return ".jpeg"
 
-    def _preserve_gif_transparency(self, unquantized):
+    @staticmethod
+    def _preserve_gif_transparency(quantized, unquantized):
         if unquantized.mode != "RGBA":
             return
 
+        # Not the first palette entry with no alpha, the one Pillow's GIF
+        # writer takes: the octree averages the transparent pixels with the
+        # faint ones of a color next to theirs, so their entry can keep
+        # some alpha while unused padding has none
         transparent = unquantized.getchannel("A").point(
             lambda alpha: 255 if alpha == 0 else 0
         )
-        histogram = self.image.histogram(transparent)
+        histogram = quantized.histogram(transparent)
         most_common = max(histogram)
 
         if most_common:
-            self.image.info["transparency"] = histogram.index(most_common)
+            quantized.info["transparency"] = histogram.index(most_common)
 
     @staticmethod
     def _drop_damaged_transparency_table(image):
@@ -949,7 +954,9 @@ class Engine(BaseEngine):
         # Quantized as Pillow's GIF writer would, so the palette and the
         # transparent pixels of each frame are known before writing
         if Image.getmodebase(image.mode) == "RGB":
+            unquantized = image
             image = image.convert("P", palette=Image.Palette.ADAPTIVE)
+            Engine._preserve_gif_transparency(image, unquantized)
 
         # The writer marks the transparent palette entry only on the frames
         # it quantizes itself, not on those create_image() quantized from
@@ -1332,7 +1339,7 @@ class Engine(BaseEngine):
                 self.image = self.image.quantize(method=quantize_method)
 
                 if requested_extension == ".gif":
-                    self._preserve_gif_transparency(unquantized)
+                    self._preserve_gif_transparency(self.image, unquantized)
                     self.image = self._with_source_colors(
                         source, unquantized, self.image
                     )
