@@ -16,7 +16,8 @@ import pytest
 
 from thumbor.cleanup import main
 from thumbor.config import Config
-from thumbor.context import Context
+from thumbor.context import Context, RequestParameters
+from thumbor.result_storages.file_storage import Storage as FileResultStorage
 from thumbor.storages.file_storage import Storage as FileStorage
 
 # pylint: disable=too-many-lines
@@ -466,8 +467,14 @@ def test_keeps_files_the_file_storage_did_not_write(tmp_path, name):
     assert foreign.exists()
 
 
-def test_legacy_result_names_are_not_temporary_files(tmp_path):
-    name = "v2/un/sa/unsafe/example.com/logo." + "a" * 32
+LEGACY_NAMES_LIKE_A_TEMPORARY_FILE = [
+    "v2/un/sa/unsafe/example.com/logo." + "a" * 32,
+    "v2/un/sa/unsafe/example.com/" + "e" * 36 + TEMP_SUFFIX,
+]
+
+
+@pytest.mark.parametrize("name", LEGACY_NAMES_LIKE_A_TEMPORARY_FILE)
+def test_legacy_result_names_are_not_temporary_files(tmp_path, name):
     cached = result_file(tmp_path, name, WITHIN_GRACE)
 
     code = run(
@@ -475,6 +482,41 @@ def test_legacy_result_names_are_not_temporary_files(tmp_path):
         "--result-storage",
         "--delete",
         RESULT_STORAGE_EXPIRATION_SECONDS=EXPIRATION,
+    )
+
+    assert code == 0
+    assert cached.exists()
+
+
+@pytest.mark.parametrize("name", LEGACY_NAMES_LIKE_A_TEMPORARY_FILE)
+def test_legacy_result_names_expire_before_a_temporary_file_would(
+    tmp_path, capsys, name
+):
+    expired = result_file(tmp_path, name, OLD)
+
+    code = run(
+        tmp_path,
+        "--result-storage",
+        "--delete",
+        "--temp-older-than",
+        str(2 * OLD),
+        RESULT_STORAGE_EXPIRATION_SECONDS=EXPIRATION,
+    )
+
+    assert code == 0
+    assert not expired.exists()
+    assert "expired: 1 files, 1 bytes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", LEGACY_NAMES_LIKE_A_TEMPORARY_FILE)
+def test_legacy_result_names_stay_without_expiration(tmp_path, name):
+    cached = result_file(tmp_path, name, OLD)
+
+    code = run(
+        tmp_path,
+        "--result-storage",
+        "--delete",
+        RESULT_STORAGE_EXPIRATION_SECONDS=0,
     )
 
     assert code == 0
@@ -558,17 +600,46 @@ def test_keeps_a_file_stored_again_after_its_directory_was_listed(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "target, root_name, linked_directory, linked_file",
+    "target, root_name, linked_directory, linked_file, name_in_directory",
     [
-        ("--storage", "storage", "ef", "ab/" + "e" * 38),
-        ("--result-storage", "result", "default", "v2/image.jpg"),
+        pytest.param(
+            "--storage",
+            "storage",
+            "ef",
+            "ab/" + "e" * 38,
+            "c" * 38,
+            id="storage",
+        ),
+        pytest.param(
+            "--result-storage",
+            "result",
+            "default/ab/cd",
+            "default/ab/ef/" + "e" * 36,
+            "e" * 36,
+            id="result-storage",
+        ),
+        pytest.param(
+            "--result-storage",
+            "result",
+            "v2/un/sa/unsafe",
+            "v2/un/sa/unsafe-too/image.jpg",
+            "image.jpg",
+            id="legacy-result-storage",
+        ),
     ],
 )
-def test_does_not_follow_symlinks(
-    tmp_path, target, root_name, linked_directory, linked_file
+def test_does_not_follow_symlinks(  # pylint: disable=too-many-positional-arguments
+    tmp_path,
+    target,
+    root_name,
+    linked_directory,
+    linked_file,
+    name_in_directory,
 ):
     outside_file = make_file(tmp_path / "outside" / "file", OLD)
-    outside_dir_file = make_file(tmp_path / "outside" / "dir" / IMAGE[3:], OLD)
+    outside_dir_file = make_file(
+        tmp_path / "outside" / "dir" / name_in_directory, OLD
+    )
     root = tmp_path / root_name
     file_link = root / linked_file
     dir_link = root / linked_directory
@@ -614,7 +685,9 @@ def test_cleans_every_result_storage_layout(tmp_path, capsys):
     expired = [
         result_file(tmp_path, "default/ab/cd/" + "e" * 36, OLD),
         result_file(tmp_path, "auto_webp/ab/cd/" + "e" * 36, OLD),
-        result_file(tmp_path, "v2/ab/cd/unsafe/300x200/image.jpg", OLD),
+        result_file(tmp_path, "v2/un/sa/unsafe/300x200/image.jpg", OLD),
+        result_file(tmp_path, "v2/webp/un/sa/unsafe/300x200/image.jpg", OLD),
+        result_file(tmp_path, "v2/Ab/C-/AbC-dEf=/300x200/image.jpg", OLD),
     ]
     fresh = result_file(tmp_path, "default/12/34/" + "5" * 36, FRESH)
 
@@ -628,7 +701,113 @@ def test_cleans_every_result_storage_layout(tmp_path, capsys):
     assert code == 0
     assert not any(path.exists() for path in expired)
     assert fresh.exists()
-    assert "expired: 3 files, 3 bytes" in capsys.readouterr().out
+    assert "expired: 5 files, 5 bytes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "settings,accepted",
+    [
+        pytest.param({}, {}, id="default"),
+        pytest.param({"AUTO_WEBP": True}, {"accepts_webp": True}, id="webp"),
+        pytest.param(
+            {"AUTO_WEBP": True, "AUTO_AVIF": True},
+            {"accepts_webp": True, "accepts_avif": True},
+            id="webp-and-avif",
+        ),
+        pytest.param({"AUTO_PNG_TO_JPG": True}, {}, id="png-to-jpg"),
+        pytest.param(
+            {"AUTO_IMAGE_FORMAT_PREFERENCE": ["avif", "webp"]},
+            {"accepts_avif": True},
+            id="preference",
+        ),
+    ],
+)
+def test_cleans_every_directory_the_result_storage_writes(
+    tmp_path, settings, accepted
+):
+    root = tmp_path / "result"
+    config = Config(
+        RESULT_STORAGE_FILE_STORAGE_ROOT_PATH=str(root), **settings
+    )
+    context = Context(config=config)
+    context.request = RequestParameters(url="/unsafe/image.jpg", **accepted)
+    stored = Path(
+        FileResultStorage(context).normalize_path("/unsafe/image.jpg")
+    )
+    expired = make_file(stored, OLD)
+
+    code = run(
+        tmp_path,
+        "--result-storage",
+        "--delete",
+        RESULT_STORAGE_EXPIRATION_SECONDS=EXPIRATION,
+    )
+
+    assert code == 0
+    assert not expired.exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "notes.txt",
+        "e" * 36 + TEMP_SUFFIX,
+        "backup/ab/cd/" + "e" * 36,
+        "backup/ab/cd/" + "e" * 36 + TEMP_SUFFIX,
+        "defaults/ab/cd/" + "e" * 36,
+        "v1/ab/cd/unsafe/300x200/image.jpg",
+        "automatic/ab/cd/" + "e" * 36,
+        "auto_/ab/cd/" + "e" * 36,
+        "auto_Backup/ab/cd/" + "e" * 36,
+        "auto_x.y/ab/cd/" + "e" * 36,
+        "default/README",
+        "default/" + "e" * 36,
+        "default/backup/2020/photo.jpg",
+        "default/ab/" + "e" * 36,
+        "default/ab/" + "e" * 36 + TEMP_SUFFIX,
+        "default/ab/cd/notes.txt",
+        "default/ab/cd/" + "e" * 38,
+        "default/ab/cd/" + "E" * 36,
+        "default/ab/cd/" + "e" * 36 + ".txt",
+        "default/ab/cd/ef/" + "e" * 36,
+        "default/abc/cd/" + "e" * 36,
+        "default/ab/CD/" + "e" * 36,
+        "auto_webp/draft.txt",
+        "auto_webp/2020/db.sql",
+        "v2/README",
+        "v2/" + "e" * 36 + TEMP_SUFFIX,
+        "v2/backup/2020/db.sql",
+        "v2/backup/un/sa/unsafe/300x200/image.jpg",
+        "v2/un/README",
+        "v2/un/sa/README",
+        "v2/un/sa/unsafe.jpg",
+        "v2/un/sa/backup/db.sql",
+        "v2/un/sa/Unsafe/300x200/image.jpg",
+        "v2/ab/cd/unsafe/300x200/image.jpg",
+        "v2/uns/af/unsafe/300x200/image.jpg",
+        "v2/un/saf/unsafe/300x200/image.jpg",
+        "v2/u/ns/unsafe/300x200/image.jpg",
+        "v2/webp/README",
+        "v2/webp/un/sa/backup/db.sql",
+        "v2/webp/webp/un/sa/unsafe/300x200/image.jpg",
+        "v2/un/webp/sa/un/unsafe/300x200/image.jpg",
+    ],
+)
+def test_keeps_what_the_result_storage_does_not_write(tmp_path, capsys, name):
+    foreign = result_file(tmp_path, name, OLD)
+    expired = result_file(tmp_path, "default/12/34/" + "5" * 36, OLD)
+
+    code = run(
+        tmp_path,
+        "--result-storage",
+        "--delete",
+        RESULT_STORAGE_EXPIRATION_SECONDS=EXPIRATION,
+    )
+
+    assert code == 0
+    assert foreign.exists()
+    assert not expired.exists()
+    assert "expired: 1 files, 1 bytes" in capsys.readouterr().out
 
 
 def test_cleans_storage_and_result_storage_together(tmp_path):
@@ -708,6 +887,46 @@ def test_unreadable_directories_set_the_exit_code(tmp_path, capsys):
     assert code == 1
     assert not readable.exists()
     assert "could not read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "default",
+        "default/ab",
+        "default/ab/cd",
+        "v2",
+        "v2/un",
+        "v2/un/sa",
+        "v2/un/sa/unsafe",
+        "v2/webp",
+        "v2/webp/un",
+        "v2/webp/un/sa",
+        "v2/webp/un/sa/unsafe",
+    ],
+)
+def test_reports_an_unreadable_result_directory_once(tmp_path, capsys, name):
+    unreadable = tmp_path / "result" / name
+    unreadable.mkdir(parents=True)
+    readable = result_file(tmp_path, "auto_webp/12/34/" + "5" * 36, OLD)
+    scandir = os.scandir
+
+    def failing_scandir(path):
+        if str(path) == str(unreadable):
+            raise PermissionError(13, "Permission denied")
+        return scandir(path)
+
+    with mock.patch("thumbor.cleanup.os.scandir", side_effect=failing_scandir):
+        code = run(
+            tmp_path,
+            "--result-storage",
+            "--delete",
+            RESULT_STORAGE_EXPIRATION_SECONDS=EXPIRATION,
+        )
+
+    assert code == 1
+    assert not readable.exists()
+    assert capsys.readouterr().err.count("could not read") == 1
 
 
 def test_stat_errors_set_the_exit_code_and_continue(tmp_path, capsys):
@@ -793,15 +1012,34 @@ def test_refuses_identical_roots(tmp_path, capsys):
     assert "same directory" in capsys.readouterr().err
 
 
-def test_skips_the_storage_root_nested_in_the_result_root(tmp_path):
-    image = make_file(tmp_path / "cache" / "storage" / IMAGE, OLD)
-    result = make_file(tmp_path / "cache" / "default" / "ab" / "cd", OLD)
+@pytest.mark.parametrize(
+    "storage_root,stored",
+    [
+        ("v2", "v2/un/sa/unsafe/image.jpg"),
+        ("v2/un", "v2/un/sa/unsafe/image.jpg"),
+        ("v2/un/sa", "v2/un/sa/unsafe/image.jpg"),
+        ("v2/un/sa/unsafe", "v2/un/sa/unsafe/image.jpg"),
+        ("v2/un/sa/unsafe/300x200", "v2/un/sa/unsafe/300x200/image.jpg"),
+        ("v2/webp", "v2/webp/un/sa/unsafe/image.jpg"),
+        ("v2/webp/un", "v2/webp/un/sa/unsafe/image.jpg"),
+        ("default", "default/ab/cd/" + "e" * 36),
+        ("default/ab", "default/ab/cd/" + "e" * 36),
+        ("default/ab/cd", "default/ab/cd/" + "e" * 36),
+    ],
+)
+def test_skips_the_storage_root_nested_in_the_result_root(
+    tmp_path, storage_root, stored
+):
+    image = make_file(tmp_path / "cache" / stored, OLD)
+    result = make_file(
+        tmp_path / "cache" / "auto_webp" / "12" / "34" / ("5" * 36), OLD
+    )
 
     code = run(
         tmp_path,
         "--result-storage",
         "--delete",
-        FILE_STORAGE_ROOT_PATH=str(tmp_path / "cache" / "storage"),
+        FILE_STORAGE_ROOT_PATH=str(tmp_path / "cache" / storage_root),
         RESULT_STORAGE_FILE_STORAGE_ROOT_PATH=str(tmp_path / "cache"),
         RESULT_STORAGE_EXPIRATION_SECONDS=EXPIRATION,
     )
@@ -892,7 +1130,7 @@ def test_verbose_lists_every_file(tmp_path, capsys):
 
 
 def test_verbose_prints_names_that_are_not_utf8(tmp_path, capsys):
-    name = os.fsdecode(b"v2/\xff\xfe.jpg")
+    name = os.fsdecode(b"v2/un/sa/unsafe/\xff\xfe.jpg")
     image = result_file(tmp_path, name, OLD)
 
     code = run(

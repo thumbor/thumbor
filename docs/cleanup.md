@@ -78,10 +78,25 @@ after the image itself is gone. With that option off thumbor never reads them,
 so they are deleted like the detector files. The blacklist file is never
 deleted, since it is configuration, not cache.
 
-In the result root every regular file is considered, whatever its name,
-because the legacy layout names files after the request. In both roots,
-temporary files left behind by an interrupted write are deleted after
-`--temp-older-than` seconds, even when the expiration is disabled.
+In the result root, the command only enters the directories the file result
+storage creates there. In `default` and in the `auto_` directories, one per set
+of automatic formats (such as `auto_webp`, the rest of the name being lowercase
+letters, digits, `-` and `_`), only the files thumbor writes are considered:
+`<2 hex digits>/<2 hex digits>/<36 hex digits>`. The legacy layout, in `v2` and
+in `v2/webp`, names a result after its request and keeps it at
+`<2 characters>/<2 characters>/<request>`, the two directories being the first
+four characters of that request (`v2/un/sa/unsafe/...`): whatever is under a
+directory whose name begins with those four characters is considered. A file in
+the root itself, under any other directory, or with any other name or place
+inside the directories above, is left alone. That includes what a thumbor older
+than 4.0.2 stored, straight under the root, and a legacy result whose request
+has fewer than four characters before its first slash or leaves its directory
+through `..` segments.
+
+In both roots, temporary files left behind by an interrupted write are deleted
+after `--temp-older-than` seconds, even when the expiration is disabled. The
+legacy layout is the exception: a temporary file there expires like any other
+result.
 
 The command does not follow symbolic links found inside a root, only deletes
 regular files, never leaves the configured root and keeps every directory. A
@@ -183,7 +198,9 @@ spec:
 ## Without thumbor-cleanup
 
 The result storage holds nothing but generated images, so `find` is enough
-there. For a one day expiration plus one hour of grace (1500 minutes):
+there, as long as nothing else shares its root: unlike `thumbor-cleanup`,
+`find` deletes every old file it meets. For a one day expiration plus one hour
+of grace (1500 minutes):
 
 ```bash
 find /data/result_storage -type f -mmin +1500 -delete
