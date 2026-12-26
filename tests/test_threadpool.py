@@ -110,7 +110,7 @@ async def test_can_run_async_with_queue():
 
 @pytest.mark.asyncio
 async def test_can_cleanup_pool():
-    instance = ThreadPool.instance(0)
+    instance = ThreadPool(0)
     instance.pool = mock.Mock()
     instance.cleanup()
 
