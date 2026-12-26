@@ -7,6 +7,11 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+# pylint: disable=too-many-lines
+
+import builtins
+import errno
+import importlib.util
 import os
 import re
 import subprocess
@@ -18,6 +23,7 @@ from unittest import TestCase, mock
 
 import pytest
 
+import thumbor.context
 from thumbor.config import Config
 from thumbor.context import (
     Context,
@@ -583,6 +589,53 @@ class ContextImporterTestCase(TestCase):
         assert ctx_importer.url_signer == importer.url_signer
 
 
+def chain_of_links(directory, target, length):
+    directory.mkdir()
+    for number in range(length):
+        link = directory / f"link-{number}"
+        link.symlink_to(target)
+        target = link
+
+    return target
+
+
+def handed_over(descriptor):
+    # What thumbor inherits from whoever starts it is not close-on-exec,
+    # unlike what a process opens
+    os.set_inheritable(descriptor, True)
+
+    return descriptor
+
+
+def open_elsewhere(tmp_path, flags):
+    keyfile = tmp_path / "elsewhere" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.write_bytes(b"SECURITY_KEY_FILE\n")
+
+    return os.open(keyfile, flags)
+
+
+def link_replaced_after_the_check(tmp_path, descriptor, replacement):
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(f"/dev/fd/{descriptor}")
+    (tmp_path / "another-file").write_bytes(b"ANOTHER_FILE\n")
+    (tmp_path / "a-directory").mkdir()
+    # pylint: disable-next=protected-access
+    resolve_key_file = thumbor.context._resolve_key_file
+
+    def resolve_then_replace(*args):
+        resolved = resolve_key_file(*args)
+        keyfile.unlink()
+        keyfile.symlink_to(tmp_path / replacement)
+
+        return resolved
+
+    return keyfile, mock.patch.object(
+        thumbor.context, "_resolve_key_file", side_effect=resolve_then_replace
+    )
+
+
 def server_parameters(keyfile):
     return ServerParameters(
         port=8888,
@@ -594,13 +647,18 @@ def server_parameters(keyfile):
     )
 
 
-@pytest.fixture(name="pipe")
-def fixture_pipe():
+@pytest.fixture(name="pipe_it_opened_itself")
+def fixture_pipe_it_opened_itself():
     reader, writer = os.pipe()
     os.write(writer, b"SECURITY_KEY_FILE\n")
     os.close(writer)
     yield reader
     os.close(reader)
+
+
+@pytest.fixture(name="pipe")
+def fixture_pipe(pipe_it_opened_itself):
+    return handed_over(pipe_it_opened_itself)
 
 
 @pytest.fixture(name="piped_stdin")
@@ -624,14 +682,145 @@ def fixture_pipe_of_another_process():
         process.kill()
 
 
+@pytest.fixture(name="file_it_opened_itself")
+def fixture_file_it_opened_itself(tmp_path):
+    descriptor = open_elsewhere(tmp_path, os.O_RDONLY)
+    yield descriptor
+    os.close(descriptor)
+
+
+@pytest.fixture(name="open_file")
+def fixture_open_file(file_it_opened_itself):
+    return handed_over(file_it_opened_itself)
+
+
+@pytest.fixture(
+    name="file_it_cant_read_from",
+    params=[
+        pytest.param(
+            getattr(os, "O_PATH", 0),
+            id="a descriptor that only names the file",
+            marks=pytest.mark.skipif(
+                not hasattr(os, "O_PATH"), reason="the platform has no O_PATH"
+            ),
+        ),
+        pytest.param(
+            os.O_WRONLY | os.O_RDWR,
+            id="the access mode that neither reads nor writes",
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="only Linux has the mode"
+            ),
+        ),
+    ],
+)
+def fixture_file_it_cant_read_from(request, tmp_path):
+    descriptor = handed_over(open_elsewhere(tmp_path, request.param))
+    yield descriptor
+    os.close(descriptor)
+
+
+@pytest.fixture(name="file_on_stdin")
+def fixture_file_on_stdin(open_file):
+    stdin = os.dup(0)
+    os.dup2(open_file, 0)
+    yield
+    os.dup2(stdin, 0)
+    os.close(stdin)
+
+
+@pytest.fixture(name="file_of_another_process")
+def fixture_file_of_another_process(tmp_path):
+    keyfile = tmp_path / "elsewhere" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.write_bytes(b"SECURITY_KEY_FILE\n")
+    with (
+        keyfile.open("rb") as stdin,
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], stdin=stdin
+        ) as process,
+    ):
+        yield f"/proc/{process.pid}/fd/0"
+        process.kill()
+
+
+@pytest.fixture(name="deleted_file_of_another_process")
+def fixture_deleted_file_of_another_process(tmp_path):
+    keyfile = tmp_path / "other" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.write_bytes(b"KEY_OF_ANOTHER_PROCESS\n")
+    with (
+        keyfile.open("rb") as stdin,
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], stdin=stdin
+        ) as process,
+    ):
+        keyfile.unlink()
+        yield f"/proc/{process.pid}/fd/0", f"{keyfile} (deleted)"
+        process.kill()
+
+
+@pytest.fixture(name="deleted_pipe_of_another_process")
+def fixture_deleted_pipe_of_another_process(tmp_path):
+    pipe = tmp_path / "other" / "thumbor.key"
+    pipe.parent.mkdir()
+    os.mkfifo(pipe)
+    descriptor = os.open(pipe, os.O_RDWR)
+    os.write(descriptor, b"KEY_OF_ANOTHER_PROCESS\n")
+    # The process leaves by itself, so whoever reads its pipe gets to the end
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(3)"], stdin=descriptor
+    ) as process:
+        os.close(descriptor)
+        pipe.unlink()
+        yield f"/proc/{process.pid}/fd/0", f"{pipe} (deleted)"
+        process.kill()
+
+
+@pytest.fixture(name="file_in_a_closed_directory")
+def fixture_file_in_a_closed_directory(tmp_path):
+    keyfile = tmp_path / "closed" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.write_bytes(b"SECURITY_KEY_FILE\n")
+    descriptor = handed_over(os.open(keyfile, os.O_RDONLY))
+    keyfile.parent.chmod(0)
+    yield descriptor
+    keyfile.parent.chmod(0o700)
+    os.close(descriptor)
+
+
+@pytest.fixture(name="file_open_to_read_and_write")
+def fixture_file_open_to_read_and_write(tmp_path):
+    descriptor = handed_over(open_elsewhere(tmp_path, os.O_RDWR))
+    yield descriptor
+    os.close(descriptor)
+
+
+@pytest.fixture(name="log_file")
+def fixture_log_file(tmp_path):
+    log = tmp_path / "elsewhere" / "thumbor.log"
+    log.parent.mkdir()
+    log.write_bytes(b"WHAT_THUMBOR_LOGGED\n")
+    descriptor = handed_over(os.open(log, os.O_WRONLY | os.O_APPEND))
+    yield descriptor
+    os.close(descriptor)
+
+
 @pytest.fixture(name="deleted_file")
 def fixture_deleted_file(tmp_path):
     keyfile = tmp_path / "thumbor.key"
     keyfile.write_bytes(b"SECURITY_KEY_FILE")
-    descriptor = os.open(keyfile, os.O_RDONLY)
+    descriptor = handed_over(os.open(keyfile, os.O_RDONLY))
     keyfile.unlink()
     yield descriptor
     os.close(descriptor)
+
+
+@pytest.fixture(name="terminal")
+def fixture_terminal():
+    controller, terminal = os.openpty()
+    yield handed_over(terminal)
+    os.close(controller)
+    os.close(terminal)
 
 
 def test_can_load_security_key_from_a_process_substitution(pipe):
@@ -702,11 +891,268 @@ def test_cant_load_security_key_from_a_link_to_the_pipe_of_another_process(
         server_parameters(keyfile)
 
 
-def test_cant_load_security_key_from_a_deleted_file_behind_a_descriptor(
+@pytest.mark.usefixtures("file_on_stdin")
+def test_can_load_security_key_from_a_file_on_the_standard_input():
+    params = server_parameters("/dev/stdin")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_can_load_security_key_from_a_file_behind_a_descriptor(open_file):
+    params = server_parameters(f"/dev/fd/{open_file}")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+@pytest.mark.usefixtures("file_on_stdin")
+def test_can_load_security_key_from_a_link_to_the_standard_input(tmp_path):
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to("/dev/stdin")
+
+    params = server_parameters(keyfile)
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+@pytest.mark.usefixtures("file_on_stdin")
+def test_can_load_security_key_from_a_relative_link_to_the_standard_input(
+    tmp_path,
+):
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    (keyfile.parent / "stdin").symlink_to("/dev/stdin")
+    keyfile.symlink_to("stdin")
+
+    params = server_parameters(keyfile)
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+@pytest.mark.usefixtures("file_on_stdin")
+def test_can_load_security_key_through_a_chain_of_links_to_the_standard_input(
+    tmp_path,
+):
+    keyfile = chain_of_links(tmp_path / "keys", "/dev/stdin", 10)
+
+    params = server_parameters(keyfile)
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+@pytest.mark.parametrize("handed_to_thumbor", ["open_file", "pipe"])
+@pytest.mark.parametrize("replacement", ["another-file", "a-directory"])
+def test_reads_the_descriptor_that_a_link_led_to_when_it_was_checked(
+    handed_to_thumbor, replacement, request, tmp_path
+):
+    keyfile, replaced_after_the_check = link_replaced_after_the_check(
+        tmp_path, request.getfixturevalue(handed_to_thumbor), replacement
+    )
+
+    with replaced_after_the_check:
+        params = server_parameters(keyfile)
+
+    assert keyfile.readlink() == tmp_path / replacement
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root enters any directory")
+def test_can_load_security_key_from_a_descriptor_in_a_directory_it_cant_enter(
+    file_in_a_closed_directory,
+):
+    params = server_parameters(f"/dev/fd/{file_in_a_closed_directory}")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_can_load_security_key_from_a_descriptor_whose_path_it_cant_follow(
+    open_file,
+):
+    resolve = Path.resolve
+
+    def resolve_what_it_may(path, strict=False):
+        if path.name == str(open_file):
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+        return resolve(path, strict=strict)
+
+    with mock.patch.object(
+        Path, "resolve", autospec=True, side_effect=resolve_what_it_may
+    ):
+        params = server_parameters(f"/dev/fd/{open_file}")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_can_load_security_key_from_a_descriptor_it_can_also_write_to(
+    file_open_to_read_and_write,
+):
+    params = server_parameters(f"/dev/fd/{file_open_to_read_and_write}")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_can_load_security_key_from_a_deleted_file_behind_a_descriptor(
     deleted_file,
 ):
+    params = server_parameters(f"/dev/fd/{deleted_file}")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_cant_load_security_key_from_a_relative_path_to_a_descriptor(
+    open_file, tmp_path, monkeypatch
+):
+    working_directory = tmp_path / "work"
+    working_directory.mkdir()
+    monkeypatch.chdir(working_directory)
+    keyfile = os.path.relpath(f"/dev/fd/{open_file}", working_directory)
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+def test_cant_load_security_key_from_a_link_to_the_file_of_another_process(
+    file_of_another_process, tmp_path
+):
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(file_of_another_process)
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+@pytest.mark.usefixtures("file_on_stdin")
+def test_cant_load_security_key_from_the_deleted_file_of_another_process(
+    deleted_file_of_another_process, tmp_path
+):
+    descriptor, name_its_link_reads_as = deleted_file_of_another_process
+    Path(name_its_link_reads_as).symlink_to("/dev/stdin")
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(descriptor)
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+def test_cant_load_security_key_from_a_number_no_descriptor_has(
+    deleted_file_of_another_process, tmp_path
+):
+    descriptor, name_its_link_reads_as = deleted_file_of_another_process
+    Path(name_its_link_reads_as).symlink_to("/dev/fd/" + "9" * 20)
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(descriptor)
+
     with pytest.raises(ValueError, match="Could not find security key file"):
-        server_parameters(f"/dev/fd/{deleted_file}")
+        server_parameters(keyfile)
+
+
+@pytest.mark.usefixtures("piped_stdin")
+def test_cant_load_security_key_from_the_deleted_pipe_of_another_process(
+    deleted_pipe_of_another_process, tmp_path
+):
+    descriptor, name_its_link_reads_as = deleted_pipe_of_another_process
+    Path(name_its_link_reads_as).symlink_to("/dev/stdin")
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(descriptor)
+
+    with pytest.raises(ValueError, match="Could not find"):
+        server_parameters(keyfile)
+
+
+def test_cant_load_security_key_from_a_descriptor_it_opened_itself(
+    file_it_opened_itself,
+):
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(f"/dev/fd/{file_it_opened_itself}")
+
+
+def test_can_load_security_key_from_a_pipe_it_opened_itself(
+    pipe_it_opened_itself,
+):
+    params = server_parameters(f"/dev/fd/{pipe_it_opened_itself}")
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_can_load_security_key_from_a_link_to_a_pipe_it_opened_itself(
+    pipe_it_opened_itself, tmp_path
+):
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(f"/dev/fd/{pipe_it_opened_itself}")
+
+    params = server_parameters(keyfile)
+
+    assert params.security_key == b"SECURITY_KEY_FILE"
+
+
+def test_cant_load_security_key_from_a_link_to_a_descriptor_it_opened_itself(
+    file_it_opened_itself, tmp_path
+):
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(f"/dev/fd/{file_it_opened_itself}")
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+def test_cant_load_security_key_from_a_descriptor_it_can_only_write_to(
+    log_file,
+):
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(f"/dev/fd/{log_file}")
+
+
+def test_cant_load_security_key_from_a_descriptor_it_cant_read_from(
+    file_it_cant_read_from,
+):
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(f"/dev/fd/{file_it_cant_read_from}")
+
+
+def test_cant_load_security_key_from_a_link_to_a_descriptor_it_can_only_write_to(
+    log_file, tmp_path
+):
+    keyfile = tmp_path / "keys" / "thumbor.key"
+    keyfile.parent.mkdir()
+    keyfile.symlink_to(f"/dev/fd/{log_file}")
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+@pytest.mark.usefixtures("file_on_stdin")
+def test_cant_load_security_key_through_more_links_than_linux_follows(
+    tmp_path,
+):
+    keyfile = chain_of_links(tmp_path / "keys", "/dev/stdin", 41)
+
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters(keyfile)
+
+
+def test_cant_load_security_key_from_the_directory_of_the_descriptors():
+    with pytest.raises(ValueError, match="resolves outside"):
+        server_parameters("/dev/fd/..")
+
+
+def test_cant_load_security_key_from_a_terminal(terminal):
+    with pytest.raises(ValueError, match="Could not find security key file"):
+        server_parameters(f"/dev/fd/{terminal}")
+
+
+def test_cant_load_security_key_from_a_closed_descriptor(open_file):
+    closed = os.dup(open_file)
+    os.close(closed)
+
+    with pytest.raises(ValueError, match="Could not find security key file"):
+        server_parameters(f"/dev/fd/{closed}")
 
 
 def test_cant_load_security_key_from_a_directory(tmp_path):
@@ -717,3 +1163,33 @@ def test_cant_load_security_key_from_a_directory(tmp_path):
 def test_cant_load_security_key_from_a_device():
     with pytest.raises(ValueError, match="Could not find security key file"):
         server_parameters("/dev/null")
+
+
+def test_can_load_security_key_from_a_file_where_there_is_no_fcntl(tmp_path):
+    original_import = builtins.__import__
+
+    def import_without_fcntl(name, *args, **kwargs):
+        if name == "fcntl":
+            raise ImportError("No module named 'fcntl'")
+
+        return original_import(name, *args, **kwargs)
+
+    keyfile = tmp_path / "thumbor.key"
+    keyfile.write_bytes(b"SECURITY_KEY_FILE\n")
+    spec = importlib.util.spec_from_file_location(
+        "context_without_fcntl", thumbor.context.__file__
+    )
+    context = importlib.util.module_from_spec(spec)
+
+    with mock.patch("builtins.__import__", side_effect=import_without_fcntl):
+        spec.loader.exec_module(context)
+        params = context.ServerParameters(
+            port=8888,
+            ip="0.0.0.0",
+            config_path="/my/config_path.conf",
+            keyfile=str(keyfile),
+            log_level="debug",
+            app_class="app",
+        )
+
+    assert params.security_key == b"SECURITY_KEY_FILE"

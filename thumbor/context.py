@@ -7,6 +7,8 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+import os
+import stat
 from pathlib import Path
 
 from thumbor.filters import FiltersFactory
@@ -173,22 +175,95 @@ class Context:  # pylint: disable=too-many-instance-attributes
         self.thread_pool.cleanup()
 
 
-def _resolve_key_file(path):
+# As many links as Linux follows in one path before it gives up
+MAX_SYMLINKS = 40
+
+
+def _resolve_key_file(path, allowed_directory):
+    """Return where the key file lives and what its key is read from."""
     try:
-        return path.resolve(strict=True)
-    except FileNotFoundError:
-        # A process substitution hands over /dev/fd/N, a link to a pipe that
-        # can be opened but has no path of its own to resolve to
-        if not path.is_fifo() or not _is_own_descriptor(path):
+        resolved = path.resolve(strict=True)
+    except (FileNotFoundError, PermissionError):
+        # A pipe can be opened but has no path of its own to resolve to, and
+        # neither has a file that was deleted after it was opened. A file in
+        # a directory that thumbor may not enter has one that it cannot follow
+        descriptor = _own_descriptor(path)
+
+        if descriptor is None:
             raise
+    else:
+        inside = resolved.is_relative_to(allowed_directory)
+        descriptor = None if inside else _own_descriptor(path)
 
-        return path.parent.resolve(strict=True) / path.name
+    if descriptor is None:
+        return resolved, resolved
+
+    # What thumbor is handed on a descriptor (/dev/stdin, the /dev/fd/N of a
+    # process substitution) was chosen by whoever started it, so where it
+    # lives is not checked: the entry stands for it. The key is read from
+    # the descriptor, since a link that led to it may lead elsewhere by then
+    return path.parent.resolve(strict=True) / path.name, descriptor
 
 
-def _is_own_descriptor(path):
-    # The pipe of another process has no path either, and a link to it would
-    # pass for a file in the directory of the key
-    return path.resolve().parent == Path("/dev/fd").resolve()
+def _own_descriptor(path):
+    # The descriptor of another process is not thumbor's to read, and a link
+    # to it would pass for a file in the directory of the key
+    own_descriptors = Path("/dev/fd").resolve()
+    entry = path
+
+    for _ in range(MAX_SYMLINKS):
+        if entry.parent.resolve() == own_descriptors:
+            if _is_behind_descriptor(path, entry.name):
+                return own_descriptors / entry.name
+
+            break
+
+        if not entry.is_symlink():
+            break
+
+        entry = entry.parent / entry.readlink()
+
+    return None
+
+
+def _is_behind_descriptor(path, name):
+    # The text of a link is not always where the kernel goes: the entry of a
+    # deleted file in /proc/PID/fd reads as a name that anyone can create, so
+    # the file the path opens has to be the one thumbor holds
+    if not name.isdecimal():
+        return False
+
+    try:
+        held = os.fstat(int(name))
+    except OverflowError:
+        # No descriptor has a number that long
+        return False
+
+    if not os.path.samestat(os.stat(path), held):
+        return False
+
+    # Not imported with the module: fcntl is missing where there is no
+    # /dev/fd either, and thumbor has to load there
+    import fcntl  # pylint: disable=import-outside-toplevel
+
+    descriptor = int(name)
+
+    # A close-on-exec descriptor did not come with thumbor from whoever
+    # started it. This process opened it, as ctypes does with the program
+    # of the interpreter, and nobody chose that file as the key. A pipe has
+    # only what was written to it, so a program that runs thumbor in its own
+    # process may hand the key over in one
+    opened_here = fcntl.fcntl(descriptor, fcntl.F_GETFD) & fcntl.FD_CLOEXEC
+
+    if opened_here and not stat.S_ISFIFO(held.st_mode):
+        return False
+
+    # What thumbor cannot read from, a log on the standard output for
+    # instance, was not handed to it to be read as a key
+    flags = fcntl.fcntl(descriptor, fcntl.F_GETFL)
+    readable = flags & os.O_ACCMODE in (os.O_RDONLY, os.O_RDWR)
+
+    return readable and not flags & getattr(os, "O_PATH", 0)
 
 
 class ServerParameters:  # pylint: disable=too-many-instance-attributes
@@ -249,7 +324,7 @@ class ServerParameters:  # pylint: disable=too-many-instance-attributes
                 allowed_directory = Path.cwd().resolve(strict=True)
                 path = allowed_directory / configured_path
 
-            path = _resolve_key_file(path)
+            path, key_file = _resolve_key_file(path, allowed_directory)
         except (OSError, RuntimeError) as error:
             raise ValueError(
                 (
@@ -267,7 +342,7 @@ class ServerParameters:  # pylint: disable=too-many-instance-attributes
                 )
             )
 
-        if not path.is_file() and not path.is_fifo():
+        if not key_file.is_file() and not key_file.is_fifo():
             raise ValueError(
                 (
                     f"Could not find security key file at {path}. "
@@ -275,7 +350,7 @@ class ServerParameters:  # pylint: disable=too-many-instance-attributes
                 )
             )
 
-        with path.open("rb") as security_key_file:
+        with key_file.open("rb") as security_key_file:
             security_key = security_key_file.read().strip()
 
         self.security_key = security_key
