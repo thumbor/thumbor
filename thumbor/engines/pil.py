@@ -539,9 +539,20 @@ class Engine(BaseEngine):
             return frames
 
         if self.extension == ".gif":
+            self._drop_gray_frame_palette(img)
             self._pad_palettes([img])
 
         return img
+
+    @staticmethod
+    def _drop_gray_frame_palette(img):
+        # Pillow gives the global palette to a first frame it reads no
+        # palette for. Loading then leaves palette pixels under a mode
+        # that says gray, which no conversion or resize takes. A seek back
+        # to this frame, the one behind is_animated and n_frames included,
+        # brings the palette again
+        if img.mode == "L":
+            img.palette = None
 
     @staticmethod
     def _pad_palettes(frames):
