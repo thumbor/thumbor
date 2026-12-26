@@ -7,10 +7,13 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+import os
+import time
 import unicodedata
+from contextlib import contextmanager
 from io import BytesIO
 from os.path import exists
-from unittest import skipUnless
+from unittest import mock, skipUnless
 
 from PIL import Image
 from PIL import __version__ as PILLOW_VERSION
@@ -60,6 +63,22 @@ def skip_unless_avif_encoder(codec_name):
         _avif and _avif.encoder_codec_available(codec_name),
         f"{codec_name} encode not available",
     )
+
+
+# POSIX names, which need no time zone database: the number is what to add
+# to the local time to get UTC
+EAST_OF_UTC = "EAST-14"
+WEST_OF_UTC = "WEST8"
+
+
+@contextmanager
+def local_time_zone(name):
+    try:
+        with mock.patch.dict(os.environ, {"TZ": name}):
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
 
 
 class TestCase(ThumborTestCase):

@@ -132,8 +132,8 @@ class Storage(BaseStorage):
         result = ResultStorageResult(
             buffer=buffer,
             metadata={
-                "LastModified": datetime.fromtimestamp(last_modified).replace(
-                    tzinfo=pytz.utc
+                "LastModified": datetime.fromtimestamp(
+                    last_modified, tz=pytz.utc
                 ),
                 "ContentLength": len(buffer),
                 "ContentType": BaseEngine.get_mimetype(buffer),
@@ -238,6 +238,4 @@ class Storage(BaseStorage):
             )
             return True
 
-        return datetime.fromtimestamp(getmtime(file_abspath)).replace(
-            tzinfo=pytz.utc
-        )
+        return datetime.fromtimestamp(getmtime(file_abspath), tz=pytz.utc)

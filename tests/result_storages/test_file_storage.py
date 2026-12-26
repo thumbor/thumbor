@@ -608,8 +608,8 @@ class VanishingFileStorageTestCase(BaseFileStorageTestCase):
         result = await self.file_storage.get()
 
         assert result.last_modified == datetime.fromtimestamp(
-            os.path.getmtime(path)
-        ).replace(tzinfo=pytz.utc)
+            os.path.getmtime(path), tz=pytz.utc
+        )
 
     @gen_test
     async def test_get_returns_none_if_image_is_removed_before_read(self):
