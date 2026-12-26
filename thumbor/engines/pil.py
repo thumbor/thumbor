@@ -1355,7 +1355,7 @@ class Engine(BaseEngine):
             self._promote_colorkey()
 
         if quality is None:
-            quality = self.context.config.QUALITY
+            quality = self.capped_quality(self.context.config.QUALITY)
 
         options = {"quality": quality}
 

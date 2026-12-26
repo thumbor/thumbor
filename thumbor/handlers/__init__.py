@@ -802,6 +802,7 @@ class BaseHandler(tornado.web.RequestHandler):
             else:
                 quality = self.context.config.QUALITY
 
+        quality = BaseEngine.capped_quality(quality)
         results = context.request.engine.read(image_extension, quality)
 
         if context.request.max_bytes is not None:
