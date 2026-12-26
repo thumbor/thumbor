@@ -1339,7 +1339,10 @@ class Engine(BaseEngine):
             self.context.config.PILLOW_PRESERVE_INDEXED_MODE
             and requested_extension in [None, ".png", ".gif"]
             and self.original_mode in ["P", "1"]
-            and self.original_mode != self.image.mode
+            # A palette image is indexed already, and it is what this block
+            # makes of a 1-bit source with alpha: quantizing it again, on a
+            # second read(), would drop the alpha that its palette holds
+            and self.image.mode not in (self.original_mode, "P")
         ):
             # A 1-bit source that picked up alpha, from a tRNS colorkey
             # promoted in resize() or from a filter, cannot go back to
