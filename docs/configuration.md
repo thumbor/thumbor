@@ -449,7 +449,8 @@ tampering, sign your URLs as described in {doc}`security`.
 ### QUALITY
 
 This option defines the quality that JPEG images will be generated with. It
-defaults to 80.
+defaults to 80. A whole number above 100 counts as 100, here and in
+`WEBP_QUALITY`, `AVIF_QUALITY` and `HEIF_QUALITY`.
 
 ```python
 QUALITY = 90

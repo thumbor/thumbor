@@ -254,6 +254,15 @@ class BaseEngine:
 
         return img_mime
 
+    @staticmethod
+    def capped_quality(quality):
+        # No encoder takes more than 100. "keep" and a quality that came from
+        # the environment as text are left as they are.
+        if isinstance(quality, int):
+            return min(quality, 100)
+
+        return quality
+
     def wrap(self, multiple_engine):
         for method_name in [
             "resize",
