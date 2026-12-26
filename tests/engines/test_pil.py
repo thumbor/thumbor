@@ -2173,3 +2173,88 @@ def test_resized_16bit_rgb_colorkey_is_the_background_of_a_jpeg():
     engine.read(".jpg", 100)
 
     assert engine.image.getpixel((0, 5)) == (0x80, 0x80, 0x80)
+
+
+def indexed_engine(mode, **png_options):
+    image = Image.new(mode, (40, 20), 255 if mode == "1" else 1)
+    if mode == "P":
+        image.putpalette([200, 30, 30, 20, 40, 160])
+    image.paste(0, (0, 0, 20, 20))
+
+    return png_engine(image, **png_options)
+
+
+def run_steps(engine, steps):
+    arguments = {"resize": (20, 10), "convert_to_grayscale": ()}
+    for step in steps:
+        getattr(engine, step)(*arguments[step])
+
+
+@pytest.mark.parametrize(
+    "mode, png_options",
+    [
+        ("1", {"transparency": 0}),
+        ("1", {"transparency": 255}),
+        ("1", {}),
+        ("P", {"transparency": 0}),
+        ("P", {"transparency": bytes([0, 128])}),
+        ("P", {}),
+    ],
+)
+@pytest.mark.parametrize(
+    "steps", [["resize"], ["resize", "convert_to_grayscale"]]
+)
+@pytest.mark.parametrize("extension", [".png", ".gif", None])
+def test_reading_an_indexed_source_again_gives_the_same_bytes(
+    mode, png_options, steps, extension
+):
+    engine = indexed_engine(mode, **png_options)
+    run_steps(engine, steps)
+
+    first = engine.read(extension)
+    second = engine.read(extension)
+
+    assert second == first
+
+
+@pytest.mark.parametrize("mode", ["1", "P"])
+@pytest.mark.parametrize(
+    "steps", [["resize"], ["resize", "convert_to_grayscale"]]
+)
+@pytest.mark.parametrize("extension", [".png", None])
+def test_every_read_writes_an_opaque_indexed_source_in_its_mode(
+    mode, steps, extension
+):
+    engine = indexed_engine(mode)
+    run_steps(engine, steps)
+
+    written = [
+        Image.open(BytesIO(engine.read(extension))).mode for _ in range(2)
+    ]
+
+    assert written == [mode, mode]
+
+
+@pytest.mark.parametrize("extension", [".png", ".gif", None])
+def test_reading_a_1bit_colorkey_of_no_pixel_again_gives_the_same_bytes(
+    extension,
+):
+    engine = png_engine(Image.new("1", (40, 20), 0), transparency=255)
+    engine.resize(20, 10)
+
+    first = engine.read(extension)
+    second = engine.read(extension)
+
+    assert second == first
+
+
+def test_second_read_keeps_the_transparency_of_a_resized_1bit_colorkey():
+    engine = indexed_engine("1", transparency=0)
+    engine.resize(20, 10)
+    engine.read(".png")
+
+    image = Image.open(BytesIO(engine.read(".png")))
+
+    alpha = image.convert("RGBA").getchannel("A")
+    assert alpha.getpixel((0, 5)) == 0
+    assert alpha.getpixel((19, 5)) == 255
