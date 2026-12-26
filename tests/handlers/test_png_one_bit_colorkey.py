@@ -13,7 +13,7 @@ from shutil import rmtree
 from tempfile import mkdtemp
 from zlib import crc32
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from tornado.testing import gen_test
 
 from tests.base import TestCase
@@ -22,6 +22,8 @@ from thumbor.config import Config
 BLACK, WHITE = 0, 1
 PAST_THE_DEPTH = 255
 ONE_BIT_GRAY = bytes([1, 0])
+SIDE = 120
+COLORKEYS = {"white": WHITE, "black": BLACK}
 
 
 def chunks(data):
@@ -37,11 +39,32 @@ def chunk(data, kind):
     return next(body for _, name, body in chunks(data) if name == kind)
 
 
-def one_bit_png(colorkey):
-    # The sample of the colorkey as a PNG holds it, written here because
-    # the Pillow versions do not agree on how to write one
+def half_white():
     image = Image.new("1", (8, 4), 0)
     image.paste(255, (4, 0, 8, 4))
+    return image
+
+
+def stripes():
+    # Columns one pixel wide, a black one and then a white one
+    return Image.frombytes("1", (SIDE, SIDE), b"\x55" * (SIDE // 8 * SIDE))
+
+
+def disc(colorkey):
+    image = Image.new("1", (SIDE, SIDE), 255 * colorkey)
+    ImageDraw.Draw(image).ellipse((20, 20, 99, 99), fill=255 * (1 - colorkey))
+    return image
+
+
+def shapes(colorkey):
+    return {"stripes": stripes(), "disc": disc(colorkey)}
+
+
+def one_bit_png(colorkey, image=None):
+    # The sample of the colorkey as a PNG holds it, written here because
+    # the Pillow versions do not agree on how to write one
+    if image is None:
+        image = half_white()
     buffer = BytesIO()
     image.save(buffer, "PNG")
     data = buffer.getvalue()
@@ -68,6 +91,11 @@ class PngOneBitColorkeyTestCase(TestCase):
         Image.new("L", (8, 4), 255).save(
             self.loader_path / "gray.png", transparency=255
         )
+        for name, colorkey in COLORKEYS.items():
+            for shape, image in shapes(colorkey).items():
+                (self.loader_path / f"{shape}_{name}.png").write_bytes(
+                    one_bit_png(colorkey, image)
+                )
         super().setUp()
 
     def get_config(self):
@@ -127,3 +155,38 @@ class PngOneBitColorkeyTestCase(TestCase):
             alphas = image.convert("RGBA").getchannel("A")
         assert alphas.crop((0, 0, 4, 4)).getextrema() == (255, 255)
         assert alphas.crop((4, 0, 8, 4)).getextrema() == (0, 0)
+
+    async def alpha_histogram(self, url, image_format):
+        response = await self.async_fetch(url)
+        assert response.code == 200
+        with Image.open(BytesIO(response.body)) as image:
+            assert image.format == image_format
+            return image.convert("RGBA").getchannel("A").histogram()
+
+    @gen_test
+    async def test_resized_colorkey_clears_its_share_of_a_gif(self):
+        # A resize leaves the stripes with about half the alpha in every
+        # pixel, and the disc with partial alpha all around its edge
+        for name, colorkey in COLORKEYS.items():
+            for shape, image in shapes(colorkey).items():
+                share = image.histogram()[255 * colorkey] / SIDE**2
+
+                for filters in ("format(gif)", "grayscale():format(gif)"):
+                    with self.subTest(
+                        source=f"{shape}_{name}", filters=filters
+                    ):
+                        alphas = await self.alpha_histogram(
+                            f"/unsafe/30x30/filters:{filters}"
+                            f"/{shape}_{name}.png",
+                            "GIF",
+                        )
+
+                        assert abs(alphas[0] / 30**2 - share) < 0.01
+
+    @gen_test
+    async def test_resized_colorkey_keeps_its_partial_alpha_in_a_png(self):
+        alphas = await self.alpha_histogram(
+            "/unsafe/30x30/stripes_white.png", "PNG"
+        )
+
+        assert sum(alphas[1:255]) == 30**2
