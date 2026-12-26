@@ -28,6 +28,7 @@ from PIL import (
     ImageStat,
     JpegImagePlugin,
 )
+from PIL import __version__ as PILLOW_VERSION
 from PIL import features as pillow_features
 
 from thumbor.engines import BaseEngine
@@ -180,17 +181,60 @@ def _gif_palette_bytes(table):
     return b"" if _GIF_GRAY_RAMP.startswith(table) else table
 
 
+# Before Pillow 11.3 the default strategy raises when it paints, on a
+# canvas that left its palette, a frame it reads no palette for that has a
+# transparent color
+_PILLOW_COMPOSES_TRANSPARENT_GRAY_FRAMES = tuple(
+    int(part) for part in PILLOW_VERSION.split(".")[:2]
+) >= (11, 3)
+
+
+def _gif_frames_fit_a_gray_canvas(global_table, tables, transparencies):
+    # A first frame Pillow reads no palette for leaves a gray canvas, or
+    # one with the global palette when the GIF has it. The palette
+    # strategy leaves that canvas only at a color table that comes right
+    # after a frame with a palette. Until then the gray canvas shows a
+    # color table in the grays of its indexes and the other one paints
+    # with the global palette a gray frame and a color table that is the
+    # first frame with a palette. The default strategy leaves the canvas
+    # after the first frame with a palette, so it is the one that shows a
+    # gray frame that comes later and, on the gray canvas, a color table
+    # after that gray frame
+    global_palette = _gif_palette_bytes(global_table)
+    palettes = [
+        bool(_gif_palette_bytes(table or global_table)) for table in tables
+    ]
+    changes = sum(one != other for one, other in zip(palettes, palettes[1:]))
+    if changes < (2 if global_palette else 3):
+        return True
+    # The default strategy raises when it leaves a gray canvas whose first
+    # frame has a transparent color and, before Pillow 11.3, at a gray
+    # frame that has one and comes after the first frame with a palette
+    transparent_grays = [
+        index is not None and not palette
+        for index, palette in zip(transparencies, palettes)
+    ]
+    if transparent_grays[0] and not global_palette:
+        return True
+    if _PILLOW_COMPOSES_TRANSPARENT_GRAY_FRAMES:
+        return False
+    return any(transparent_grays[palettes.index(True) :])
+
+
 def _gif_tables_fit_a_palette_canvas(data):
     try:
         global_table = data[13 : 13 + _gif_color_table_size(data[10])]
-        first, *later = (table for _, _, table in _gif_frame_headers(data))
+        headers = list(_gif_frame_headers(data))
+        first, *later = (table for _, _, table in headers)
     except (IndexError, ValueError):
         return False
     canvas = _gif_palette_bytes(first or global_table)
-    # A first frame Pillow reads no palette for is no reason to take the
-    # default strategy, which raises on such files that the other decodes
     if not canvas:
-        return True
+        return _gif_frames_fit_a_gray_canvas(
+            global_table,
+            [first, *later],
+            [transparency for _, transparency, _ in headers],
+        )
     for table in later:
         # Pillow leaves the palette canvas at the first frame it reads a
         # palette for. It paints the frames before that one with the
