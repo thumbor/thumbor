@@ -36,7 +36,17 @@ STORAGE_FILE_RE = re.compile(
     r"(?P<temporary>\.[0-9a-f]{32})?"
 )
 KEY_SUFFIX = ".txt"
+# What the file result storage creates in its root: "default" and one
+# directory per set of automatic formats ("auto_webp", "auto_format_v1_..."),
+# with files at <2 hex digits>/<2 hex digits>/<36 hex digits>, and "v2", the
+# legacy layout, which names a file after its request and keeps it, straight
+# in "v2" or in "v2/webp", at <2 characters>/<2 characters>/<request>, the
+# first four characters of that request
+RESULT_DIRECTORY_RE = re.compile(r"default|auto_[0-9a-z_-]+")
+RESULT_FILE_RE = re.compile(r"[0-9a-f]{36}(\.[0-9a-f]{32})?")
 RESULT_TEMPORARY_RE = re.compile(r"[0-9a-f]{36}\.[0-9a-f]{32}")
+LEGACY_RESULT_DIRECTORY = "v2"
+LEGACY_WEBP_DIRECTORY = "webp"
 
 
 def printable(path):
@@ -178,22 +188,112 @@ class Cleaner:
 
     def clean_result_storage(self, root, limit, excluded):
         cutoff = self.get_cutoff(limit)
-        pending = [(root, realpath(root))]
+        directories, _ = self.scan_outside(root, realpath(root), excluded)
+
+        for entry, real_path in directories:
+            if entry.name == LEGACY_RESULT_DIRECTORY:
+                self.clean_legacy_results(
+                    entry.path, real_path, cutoff, excluded
+                )
+            elif RESULT_DIRECTORY_RE.fullmatch(entry.name):
+                self.clean_hashed_results(
+                    entry.path, real_path, cutoff, excluded
+                )
+
+    def scan_outside(self, directory, real_directory, excluded):
+        directories, files = self.scan(directory)
+        outside = [
+            (entry, join(real_directory, entry.name)) for entry in directories
+        ]
+
+        return [found for found in outside if found[1] != excluded], files
+
+    def clean_hashed_results(
+        self, directory, real_directory, cutoff, excluded
+    ):
+        pending = [(directory, real_directory, 2)]
 
         while pending:
-            directory, real_directory = pending.pop()
-            directories, files = self.scan(directory)
+            directory, real_directory, levels_below = pending.pop()
+            directories, files = self.scan_outside(
+                directory, real_directory, excluded
+            )
 
-            for entry in directories:
-                real_path = join(real_directory, entry.name)
-                if real_path != excluded:
-                    pending.append((entry.path, real_path))
+            if levels_below:
+                pending.extend(
+                    (entry.path, real_path, levels_below - 1)
+                    for entry, real_path in directories
+                    if STORAGE_DIRECTORY_RE.fullmatch(entry.name)
+                )
+            else:
+                self.clean_results(
+                    [
+                        file
+                        for file in files
+                        if RESULT_FILE_RE.fullmatch(file[0].name)
+                    ],
+                    cutoff,
+                )
 
+    def clean_legacy_results(
+        self, directory, real_directory, cutoff, excluded
+    ):
+        directories, _ = self.scan_outside(directory, real_directory, excluded)
+        webp = [
+            found
+            for found in directories
+            if found[0].name == LEGACY_WEBP_DIRECTORY
+        ]
+        for entry, real_path in webp:
+            in_webp, _ = self.scan_outside(entry.path, real_path, excluded)
+            directories.extend(in_webp)
+
+        pending = []
+
+        for beginning, partition in self.legacy_partitions(
+            directories, excluded
+        ):
+            pending.extend(
+                (entry.path, real_path)
+                for entry, real_path in partition
+                if entry.name.startswith(beginning)
+            )
+
+        while pending:
+            directories, files = self.scan_outside(*pending.pop(), excluded)
+            pending.extend(
+                (entry.path, real_path) for entry, real_path in directories
+            )
+
+            # A request names these files, so no name here tells a temporary
+            # file from a result
             for entry, stat_result in files:
-                if RESULT_TEMPORARY_RE.fullmatch(entry.name):
-                    self.remove_temporary(entry, stat_result)
-                elif is_older_than(stat_result, cutoff):
-                    self.remove(entry, stat_result, "expired")
+                self.remove_expired(entry, stat_result, cutoff)
+
+    def legacy_partitions(
+        self, directories, excluded, levels_below=2, beginning=""
+    ):
+        if not levels_below:
+            yield beginning, directories
+            return
+
+        for entry, real_path in directories:
+            if len(entry.name) == 2:
+                inside, _ = self.scan_outside(entry.path, real_path, excluded)
+                yield from self.legacy_partitions(
+                    inside, excluded, levels_below - 1, beginning + entry.name
+                )
+
+    def clean_results(self, files, cutoff):
+        for entry, stat_result in files:
+            if RESULT_TEMPORARY_RE.fullmatch(entry.name):
+                self.remove_temporary(entry, stat_result)
+            else:
+                self.remove_expired(entry, stat_result, cutoff)
+
+    def remove_expired(self, entry, stat_result, cutoff):
+        if is_older_than(stat_result, cutoff):
+            self.remove(entry, stat_result, "expired")
 
     def get_cutoff(self, limit):
         return None if limit is None else self.now - limit
