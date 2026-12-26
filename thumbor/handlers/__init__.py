@@ -22,10 +22,8 @@ from thumbor import __version__
 from thumbor.auto_image_format import (
     AUTO_IMAGE_FORMAT_ACCEPT_ATTRS,
     DEFAULT_AUTO_IMAGE_FORMAT_PREFERENCE,
-    get_active_auto_image_formats,
-    get_normalized_auto_image_format_preference,
-    has_auto_image_format_preference,
-    is_auto_image_format_enabled,
+    find_auto_image_formats,
+    get_auto_image_formats,
 )
 from thumbor.context import (
     IMAGE_WILDCARD_MEDIA_TYPES,
@@ -460,9 +458,22 @@ class BaseHandler(tornado.web.RequestHandler):
         )
 
     def is_webp(self, context):
-        return context.config.AUTO_WEBP and self._supports_webp(context)
+        # A context that read the options answers by them, as the rest of
+        # the negotiation does. Any other has its configuration read, as it
+        # always was
+        formats = find_auto_image_formats(context, context.config)
+
+        if formats is None:
+            enabled = context.config.AUTO_WEBP
+        else:
+            enabled = "webp" in formats.flags
+
+        return enabled and self._supports_webp(context)
 
     def can_auto_convert_to_webp(self):
+        # is_webp answers by the options of the request once it read them
+        get_auto_image_formats(self.context)
+
         return self.is_webp(self.context)
 
     def is_animated_gif(self, data):
@@ -519,10 +530,9 @@ class BaseHandler(tornado.web.RequestHandler):
 
     def can_auto_convert_png_to_jpg(self):
         request_override = self.context.request.auto_png_to_jpg
-        config = self.context.config
 
         enabled = (
-            config.AUTO_PNG_TO_JPG
+            get_auto_image_formats(self.context).png_to_jpg
             if request_override is None
             else request_override
         )
@@ -584,8 +594,13 @@ class BaseHandler(tornado.web.RequestHandler):
             is not BaseHandler.accepts_mime_type
         )
 
+    def _has_auto_flag(self, image_format):
+        # What the result storage keys the answer by, so that an option that
+        # changes while the request is answered waits for the next request
+        return image_format in get_auto_image_formats(self.context).flags
+
     def _can_use_result_storage_with_auto_image_formats(self):
-        active_formats = get_active_auto_image_formats(self.context.config)
+        active_formats = get_auto_image_formats(self.context).active_formats
         has_extended_format = any(
             image_format != "webp" for image_format in active_formats
         )
@@ -630,10 +645,7 @@ class BaseHandler(tornado.web.RequestHandler):
         )
 
     def can_auto_convert_to_avif(self):
-        return (
-            is_auto_image_format_enabled(self.context.config, "avif")
-            and self._supports_avif()
-        )
+        return self._has_auto_flag("avif") and self._supports_avif()
 
     def _supports_heif(self):
         request = self.context.request
@@ -645,7 +657,7 @@ class BaseHandler(tornado.web.RequestHandler):
         )
 
     def can_auto_convert_to_heif(self):
-        return self.context.config.AUTO_HEIF and self._supports_heif()
+        return self._has_auto_flag("heif") and self._supports_heif()
 
     def _supports_jpg(self):
         request = self.context.request
@@ -660,7 +672,7 @@ class BaseHandler(tornado.web.RequestHandler):
         )
 
     def can_auto_convert_to_jpg(self):
-        return self.context.config.AUTO_JPG and self._supports_jpg()
+        return self._has_auto_flag("jpg") and self._supports_jpg()
 
     def _can_auto_convert_to_jpg_in_legacy_mode(self):
         return (
@@ -677,13 +689,13 @@ class BaseHandler(tornado.web.RequestHandler):
         )
 
     def can_auto_convert_to_png(self):
-        return self.context.config.AUTO_PNG and self._supports_png()
+        return self._has_auto_flag("png") and self._supports_png()
 
     def _resolve_auto_image_extension(self, context):
-        if has_auto_image_format_preference(context.config):
-            for image_format in get_normalized_auto_image_format_preference(
-                context.config
-            ):
+        preference = get_auto_image_formats(context).preference
+
+        if preference:
+            for image_format in preference:
                 method_name = PREFERENCE_AUTO_IMAGE_FORMAT_METHODS[
                     image_format
                 ]
@@ -1017,7 +1029,7 @@ class BaseHandler(tornado.web.RequestHandler):
             buffer = results
 
         # auto-convert configured?
-        should_vary = bool(get_active_auto_image_formats(self.context.config))
+        should_vary = bool(get_auto_image_formats(self.context).active_formats)
         # we have image (not video)
         should_vary = should_vary and content_type.startswith("image/")
         # output format is not requested via format filter

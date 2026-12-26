@@ -20,9 +20,9 @@ import pytz
 from tornado.testing import gen_test
 
 from thumbor.auto_image_format import (
-    get_active_auto_image_formats,
     get_auto_image_format_cache_key,
     get_normalized_auto_image_format_preference,
+    read_auto_image_formats,
 )
 from thumbor.config import Config
 from thumbor.context import RequestParameters
@@ -473,30 +473,41 @@ class AutoImageFormatCacheKeyTestCase(TestCase):
             with self.subTest(value=value):
                 config = Config(AUTO_AVIF=value)
 
-                assert get_active_auto_image_formats(config) == ()
+                assert read_auto_image_formats(config).active_formats == ()
                 assert get_auto_image_format_cache_key(config, request) is None
 
     def test_a_string_still_enables_the_other_auto_formats(self):
         config = Config(AUTO_WEBP="True", AUTO_PNG="False")
 
-        assert get_active_auto_image_formats(config) == ("webp", "png")
+        assert read_auto_image_formats(config).active_formats == (
+            "webp",
+            "png",
+        )
 
     def test_cache_key_separates_policies_and_png_to_jpg_fallback(self):
         request = RequestParameters(accepts_heif=True)
         flags_without_fallback = Config(AUTO_HEIF=True, AUTO_PNG_TO_JPG=False)
         flags_with_fallback = Config(AUTO_HEIF=True, AUTO_PNG_TO_JPG=True)
+        preference_without_fallback = Config(
+            AUTO_IMAGE_FORMAT_PREFERENCE=["heif"],
+            AUTO_PNG_TO_JPG=False,
+        )
         preference_with_fallback = Config(
             AUTO_IMAGE_FORMAT_PREFERENCE=["heif"],
             AUTO_PNG_TO_JPG=True,
         )
 
         cache_keys = {
-            get_auto_image_format_cache_key(flags_without_fallback, request),
-            get_auto_image_format_cache_key(flags_with_fallback, request),
-            get_auto_image_format_cache_key(preference_with_fallback, request),
+            get_auto_image_format_cache_key(config, request)
+            for config in (
+                flags_without_fallback,
+                flags_with_fallback,
+                preference_without_fallback,
+                preference_with_fallback,
+            )
         }
 
-        assert len(cache_keys) == 3
+        assert len(cache_keys) == 4
 
     def test_png_to_jpg_only_uses_isolated_cache_key(self):
         assert (
@@ -531,7 +542,7 @@ class AutoImageFormatCacheKeyTestCase(TestCase):
         request = RequestParameters(accepts_webp=True)
 
         assert get_normalized_auto_image_format_preference(config) == ()
-        assert get_active_auto_image_formats(config) == ("webp",)
+        assert read_auto_image_formats(config).active_formats == ("webp",)
         assert get_auto_image_format_cache_key(config, request) == "auto_webp"
         get_normalized_auto_image_format_preference(config)
 

@@ -70,6 +70,14 @@ contains an internal namespace version. In that mode the helper returns a
 discriminator even when no configured format was accepted. Include it in both
 read and write keys before any cache lookup.
 
+The helper answers for the request object and the configuration it is given.
+For `self.context.request` and `self.context.config` it uses the options
+thumbor read once for that request, the ones the format of the response is
+picked by, so `get()` and `put()` of one request agree with each other and with
+that format, even if the configuration object is changed while the request is
+served. For any other request object or configuration it reads that
+configuration at each call.
+
 If a custom handler overrides `BaseHandler.accepts_mime_type` while `AUTO_AVIF`,
 `AUTO_HEIF`, `AUTO_JPG`, `AUTO_PNG` or a preference containing one of those
 formats is active, thumbor bypasses result storage for that request. The
