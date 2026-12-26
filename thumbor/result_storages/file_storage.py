@@ -18,9 +18,8 @@ from uuid import uuid4
 import pytz
 
 from thumbor.auto_image_format import (
-    get_auto_image_format_cache_key,
+    get_auto_image_formats,
     get_legacy_auto_image_format_cache_key,
-    requires_auto_image_format_cache_isolation,
 )
 from thumbor.engines import BaseEngine
 from thumbor.result_storages import BaseStorage, ResultStorageResult
@@ -164,13 +163,15 @@ class Storage(BaseStorage):
         if request is None:
             return None
 
+        formats = get_auto_image_formats(self.context)
+
         if (
-            not requires_auto_image_format_cache_isolation(self.context.config)
+            not formats.cache_isolation
             and type(self).is_auto_webp is not Storage.is_auto_webp
         ):
             return "auto_webp" if self.is_auto_webp else None
 
-        return get_auto_image_format_cache_key(self.context.config, request)
+        return formats.cache_key(request)
 
     def can_migrate_legacy_path(self):
         request = getattr(self.context, "request", None)
@@ -178,7 +179,7 @@ class Storage(BaseStorage):
         if request is None:
             return False
 
-        if requires_auto_image_format_cache_isolation(self.context.config):
+        if get_auto_image_formats(self.context).cache_isolation:
             return False
 
         legacy_cache_key = "auto_webp" if self.is_auto_webp else None
