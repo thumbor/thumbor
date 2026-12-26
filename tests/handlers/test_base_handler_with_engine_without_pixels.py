@@ -90,6 +90,24 @@ class FiltersWithEngineWithoutPixelsTestCase(BaseImagingTestCase):
         assert response.body == plain.body
 
     @gen_test
+    async def test_gif_is_the_same_when_the_skipped_filter_began_to_run(self):
+        plain = await self.async_fetch("/unsafe/50x50/animated.gif")
+
+        for filters in (
+            "round_corner(10,255,255,255,1)",
+            "fill(blue,1)",
+            "frame(image.jpg)",
+            "background_color(blue)",
+        ):
+            with self.subTest(filters=filters):
+                response = await self.async_fetch(
+                    f"/unsafe/50x50/filters:{filters}/animated.gif"
+                )
+
+                assert response.code == 200
+                assert response.body == plain.body
+
+    @gen_test
     async def test_other_source_fails_on_the_filter_as_before(self):
         for filters in ("blur(2)", "watermark(image.jpg,0,0,0)"):
             with self.subTest(filters=filters):

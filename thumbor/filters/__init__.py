@@ -228,6 +228,25 @@ class BaseFilter:
             context.modules.engine if context and context.modules else None
         )
 
+    async def _run_on(self, engine, is_first_frame):
+        self.engine = engine
+        image = getattr(engine, "image", None)
+        try:
+            return await self.runnable_method(*self.params)
+        except NotImplementedError as error:
+            if is_first_frame:
+                # A filter the engine cannot run may be skipped, as one that
+                # did not run, so the image it replaced on the way to the
+                # missing operation is put back
+                engine.image = image
+                raise
+            # This one already changed the frames before
+            name = self.runnable_method.filter_data["name"]
+            raise RuntimeError(
+                f"{name} changed the first frames of the image and cannot "
+                "run on the next one"
+            ) from error
+
     async def run(self):
         if self.params is None:
             return
@@ -245,8 +264,7 @@ class BaseFilter:
         results = []
         try:
             for engine in engines_to_run:
-                self.engine = engine
-                results.append(await self.runnable_method(*self.params))
+                results.append(await self._run_on(engine, not results))
             if metrics:
                 metrics.incr(f"filter.{filter_name}.count")
             return results

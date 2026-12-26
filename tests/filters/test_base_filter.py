@@ -8,6 +8,7 @@
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -371,6 +372,61 @@ class SkipUnimplementedFiltersTestCase(BaseFilterTestCase):
             await runner.apply_filters(
                 thumbor.filters.PHASE_POST_TRANSFORM, skip_unimplemented=True
             )
+
+
+class FrameFilter(BaseFilter):
+    @filter_method(BaseFilter.PositiveNumber)
+    async def my_frame_filter(self, unimplemented_at):
+        if self.engine.number == unimplemented_at:
+            raise NotImplementedError()
+        self.engine.changed = True
+
+
+class UnimplementedAtAFrameTestCase(BaseFilterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.frames = [
+            SimpleNamespace(number=number, changed=False)
+            for number in range(3)
+        ]
+        self.context.modules.engine.multiple_engine = SimpleNamespace(
+            frame_engines=self.frames
+        )
+        self.factory = FiltersFactory([FrameFilter])
+
+    def apply(self, unimplemented_at):
+        runner = self.factory.create_instances(
+            self.context, f"my_frame_filter({unimplemented_at})"
+        )
+        return runner.apply_filters(
+            thumbor.filters.PHASE_POST_TRANSFORM, skip_unimplemented=True
+        )
+
+    @gen_test
+    async def test_filter_runs_on_every_frame(self):
+        await self.apply(unimplemented_at=3)
+
+        assert [frame.changed for frame in self.frames] == [True, True, True]
+
+    @gen_test
+    async def test_filter_unimplemented_at_the_first_frame_is_skipped(self):
+        with self.assertLogs("thumbor", "WARNING") as logs:
+            await self.apply(unimplemented_at=0)
+
+        assert [frame.changed for frame in self.frames] == [False] * 3
+        assert any("my_frame_filter skipped" in line for line in logs.output)
+
+    @gen_test
+    async def test_filter_unimplemented_at_a_later_frame_is_not_skipped(self):
+        for unimplemented_at in (1, 2):
+            with self.subTest(unimplemented_at=unimplemented_at):
+                with pytest.raises(
+                    RuntimeError, match="my_frame_filter"
+                ) as failure:
+                    await self.apply(unimplemented_at)
+
+                assert not isinstance(failure.value, NotImplementedError)
+                assert isinstance(failure.value.__cause__, NotImplementedError)
 
 
 class WithOneValidParamFilterTestCase(BaseFilterTestCase):
