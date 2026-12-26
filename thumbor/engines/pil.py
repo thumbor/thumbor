@@ -854,6 +854,25 @@ class Engine(BaseEngine):
 
         return image
 
+    def _colorkey_alpha_for_gif(self, image, extension):
+        # A GIF has no partial alpha, and clears little more than the
+        # fully transparent pixels of an image that has it. So the alpha
+        # that a resize made of the colorkey of a 1-bit source goes back to
+        # 1 bit first, dithered as the pixels of such a source are, and
+        # with it the alpha a filter added, since the channel is one. A
+        # palette source has no colorkey
+        if (
+            extension != ".gif"
+            or self._colorkey is None
+            or image.mode not in ("LA", "RGBA")
+        ):
+            return image
+
+        image = image.copy()
+        image.putalpha(image.getchannel("A").convert("1"))
+
+        return image
+
     def crop(self, left, top, right, bottom):
         self.image = self.image.crop(
             (int(left), int(top), int(right), int(bottom))
@@ -1320,6 +1339,9 @@ class Engine(BaseEngine):
             ):
                 self.image = self.image.convert("1")
             else:
+                self.image = self._colorkey_alpha_for_gif(
+                    self.image, requested_extension
+                )
                 # quantize() only takes L, P, RGB and RGBA, and rejects
                 # every other mode with "image has wrong mode". Filters are
                 # pluggable and can leave any of them behind: grayscale(),
