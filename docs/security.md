@@ -75,6 +75,22 @@ A path that breaks either rule stops thumbor at startup.
 The file may be a pipe, so a command can supply the key without writing it to
 disk: `thumbor -k <(command-that-prints-the-key)`.
 
+What thumbor inherits on a descriptor from whoever starts it, through
+`/dev/stdin` or `/dev/fd/N`, is read wherever it lives, because that was their
+choice: `thumbor -k /dev/stdin < /run/secrets/thumbor.key`. A link to one of
+those paths is followed like the path itself. A file on a descriptor that is
+close-on-exec, which is how Python opens one, or anything thumbor cannot read
+from, such as a log on the standard output, does not count, and its path is
+checked like any other. A program that runs thumbor in its own process can hand
+the key over in a pipe it opened, but has to make the descriptor of a file
+inheritable first (`os.set_inheritable`).
+
+To read the key thumbor opens the descriptor a second time, through its own
+entry and not through a link that led to it, so the user it runs as has to be
+allowed to read the file. Give a named pipe to `-k` by its own path: on a
+descriptor it would be opened a second time, and thumbor could wait at startup
+for a writer that already left.
+
 ### HMAC method
 
 We intend to supply toolkits in many languages that automate the signing
