@@ -8,20 +8,33 @@
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
 import os
+import time
 from datetime import datetime, timedelta
 from os.path import dirname
+from unittest import TestCase
 
 import pytz
 from tornado.testing import gen_test
 
+from tests.base import EAST_OF_UTC, WEST_OF_UTC, local_time_zone
 from tests.fixtures.images import default_image
 from tests.handlers.test_base_handler import BaseImagingTestCase
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
+from thumbor.handlers import BaseHandler
 from thumbor.importer import Importer
 
 # pylint: disable=broad-except,abstract-method,attribute-defined-outside-init,line-too-long,too-many-public-methods
 # pylint: disable=too-many-lines
+
+HTTP_DATE = "%a, %d %b %Y %H:%M:%S GMT"
+OBSOLETE_HTTP_DATES = {
+    "RFC 850": lambda date: date.strftime("%A, %d-%b-%y %H:%M:%S GMT"),
+    "asctime": lambda date: time.asctime(date.timetuple()),
+}
+A_SECOND = timedelta(seconds=1)
+HALF_A_SECOND = 5 * 10**8
+ANOTHER_IMAGE = default_image() + b"\x00"
 
 
 class ImageOperationsWithoutEtagsTestCase(BaseImagingTestCase):
@@ -102,6 +115,30 @@ class ImageOperationsWithCorsHeaderTestCase(BaseImagingTestCase):
         assert response.headers["Access-Control-Allow-Origin"] == "*"
 
 
+class HttpDateTestCase(TestCase):
+    def test_date_with_no_zone_is_utc_in_any_local_time_zone(self):
+        http_date = BaseHandler._http_date  # pylint: disable=protected-access
+
+        for name in (EAST_OF_UTC, WEST_OF_UTC):
+            with self.subTest(time_zone=name), local_time_zone(name):
+                date = http_date("Sun Nov  6 08:49:37 1994")
+
+                assert date == datetime(
+                    1994, 11, 6, 8, 49, 37, tzinfo=pytz.utc
+                )
+
+    def test_date_with_a_zone_is_read_in_that_zone(self):
+        http_date = BaseHandler._http_date  # pylint: disable=protected-access
+
+        for zone in ("EST", "-0500"):
+            with self.subTest(zone=zone):
+                date = http_date(f"Sun, 06 Nov 1994 03:49:37 {zone}")
+
+                assert date == datetime(
+                    1994, 11, 6, 8, 49, 37, tzinfo=pytz.utc
+                )
+
+
 class ImageOperationsWithLastModifiedTestCase(BaseImagingTestCase):
     def get_context(self):
         cfg = Config(SECURITY_KEY="ACME-SEC")
@@ -137,6 +174,176 @@ class ImageOperationsWithLastModifiedTestCase(BaseImagingTestCase):
         if not os.path.exists(expected_path):
             with open(expected_path, "wb") as img:
                 img.write(default_image())
+
+        return expected_path
+
+    async def fetch_modified_since(self, date, method="GET"):
+        return await self.async_fetch(
+            "/_wIUeSaeHw8dricKG2MGhqu5thk=/smart/image.jpg",
+            method=method,
+            headers={"If-Modified-Since": date},
+        )
+
+    async def fetch_with_both_validators(self, etag, date):
+        return await self.async_fetch(
+            "/_wIUeSaeHw8dricKG2MGhqu5thk=/smart/image.jpg",
+            headers={"If-None-Match": etag, "If-Modified-Since": date},
+        )
+
+    async def fetch_image_stored(self, fraction_of_a_second=0):
+        stored_at = int(time.time()) * 10**9 + fraction_of_a_second
+        os.utime(self.write_image(), ns=(stored_at, stored_at))
+
+        return await self.async_fetch(
+            "/_wIUeSaeHw8dricKG2MGhqu5thk=/smart/image.jpg"
+        )
+
+    def store_another_image_half_a_second_later(self):
+        path = self.write_image()
+        stored_at = os.stat(path).st_mtime_ns + HALF_A_SECOND
+
+        with open(path, "wb") as img:
+            img.write(ANOTHER_IMAGE)
+
+        os.utime(path, ns=(stored_at, stored_at))
+
+    async def last_modified_of_image_stored(self, fraction_of_a_second=0):
+        response = await self.fetch_image_stored(fraction_of_a_second)
+
+        return datetime.strptime(response.headers["Last-Modified"], HTTP_DATE)
+
+    @gen_test
+    async def test_can_get_304_with_the_date_of_last_modified(self):
+        last_modified = await self.last_modified_of_image_stored(HALF_A_SECOND)
+
+        response = await self.fetch_modified_since(
+            last_modified.strftime(HTTP_DATE)
+        )
+
+        assert response.code == 304
+        assert response.body == b""
+
+    @gen_test
+    async def test_head_gets_304_with_the_date_of_last_modified(self):
+        last_modified = await self.last_modified_of_image_stored(HALF_A_SECOND)
+
+        response = await self.fetch_modified_since(
+            last_modified.strftime(HTTP_DATE), method="HEAD"
+        )
+
+        assert response.code == 304
+
+    @gen_test
+    async def test_date_cant_tell_an_image_stored_again_in_its_second(self):
+        stored = await self.fetch_image_stored()
+        self.store_another_image_half_a_second_later()
+
+        response = await self.fetch_modified_since(
+            stored.headers["Last-Modified"]
+        )
+
+        assert response.code == 304
+
+    @gen_test
+    async def test_etag_tells_an_image_stored_again_in_its_second(self):
+        stored = await self.fetch_image_stored()
+        self.store_another_image_half_a_second_later()
+
+        response = await self.fetch_with_both_validators(
+            stored.headers["Etag"], stored.headers["Last-Modified"]
+        )
+
+        assert response.code == 200
+        assert response.body == ANOTHER_IMAGE
+
+    @gen_test
+    async def test_can_get_image_stored_a_second_after_the_date(self):
+        last_modified = await self.last_modified_of_image_stored()
+
+        response = await self.fetch_modified_since(
+            (last_modified - A_SECOND).strftime(HTTP_DATE)
+        )
+
+        assert response.code == 200
+        assert response.body == default_image()
+
+    @gen_test
+    async def test_reads_the_obsolete_date_formats(self):
+        last_modified = await self.last_modified_of_image_stored()
+
+        for name, obsolete in OBSOLETE_HTTP_DATES.items():
+            with self.subTest(date_format=name):
+                response = await self.fetch_modified_since(
+                    obsolete(last_modified)
+                )
+                assert response.code == 304
+
+                response = await self.fetch_modified_since(
+                    obsolete(last_modified - A_SECOND)
+                )
+                assert response.code == 200
+
+    @gen_test
+    async def test_ignores_if_modified_since_that_is_not_a_date(self):
+        self.write_image()
+
+        for date in (
+            "",
+            "yesterday",
+            "Sat, 31 Feb 2026 10:00:00 GMT",
+            "Sat, 01 Jan 99999999999 00:00:00 GMT",
+        ):
+            with self.subTest(date=date):
+                response = await self.fetch_modified_since(date)
+
+                assert response.code == 200
+                assert response.body == default_image()
+                assert "Last-Modified" in response.headers
+
+    @gen_test
+    async def test_matching_if_none_match_is_answered_before_the_date(self):
+        stored = await self.fetch_image_stored(HALF_A_SECOND)
+
+        response = await self.fetch_with_both_validators(
+            stored.headers["Etag"], stored.headers["Last-Modified"]
+        )
+
+        assert response.code == 304
+        assert response.headers["Etag"] == stored.headers["Etag"]
+        assert "Cache-Control" in response.headers
+
+    @gen_test
+    async def test_other_if_none_match_gets_the_image_whatever_the_date(self):
+        stored = await self.fetch_image_stored(HALF_A_SECOND)
+
+        response = await self.fetch_with_both_validators(
+            '"another"', stored.headers["Last-Modified"]
+        )
+
+        assert response.code == 200
+        assert response.body == default_image()
+
+    @gen_test
+    async def test_date_is_compared_beside_an_empty_if_none_match(self):
+        stored = await self.fetch_image_stored(HALF_A_SECOND)
+
+        response = await self.fetch_with_both_validators(
+            "", stored.headers["Last-Modified"]
+        )
+
+        assert response.code == 304
+
+    @gen_test
+    async def test_date_is_compared_beside_if_none_match_with_etags_off(self):
+        self.context.config.ENABLE_ETAGS = False
+        stored = await self.fetch_image_stored(HALF_A_SECOND)
+
+        response = await self.fetch_with_both_validators(
+            '"another"', stored.headers["Last-Modified"]
+        )
+
+        assert "Etag" not in stored.headers
+        assert response.code == 304
 
     @gen_test
     async def test_can_get_304_with_last_modified(self):

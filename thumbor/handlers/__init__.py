@@ -11,6 +11,7 @@ import datetime
 import functools
 import sys
 import traceback
+from email.utils import parsedate_to_datetime
 
 import pytz
 import tornado.web
@@ -837,6 +838,40 @@ class BaseHandler(tornado.web.RequestHandler):
 
         return EXTENSION.get(mimetype, image_extension)
 
+    @staticmethod
+    def _http_date(value):
+        try:
+            date = parsedate_to_datetime(value)
+        except (ValueError, OverflowError):
+            # Python 3.11 and 3.12 raise OverflowError for a number too
+            # large for a C int
+            return None
+
+        if date.tzinfo is None:
+            return date.replace(tzinfo=pytz.utc)
+
+        return date
+
+    def _is_not_modified_since(self, last_modified):
+        # If-None-Match is the more exact condition and takes the place of
+        # the date, as in tornado's StaticFileHandler. It is answered when
+        # the response is written
+        if self.context.config.ENABLE_ETAGS and self.request.headers.get(
+            "If-None-Match"
+        ):
+            return False
+
+        modified_since = self._http_date(
+            self.request.headers.get("If-Modified-Since", "")
+        )
+
+        # Last-Modified carries no fraction of a second, so the date a client
+        # sends back is compared without one
+        return (
+            modified_since is not None
+            and last_modified.replace(microsecond=0) <= modified_since
+        )
+
     async def _process_result_from_storage(self, result):
         if self.context.config.SEND_IF_MODIFIED_LAST_MODIFIED_HEADERS:
             # Handle If-Modified-Since & Last-Modified header
@@ -849,17 +884,11 @@ class BaseHandler(tornado.web.RequestHandler):
                     )
 
                 if result_last_modified:
-                    if "If-Modified-Since" in self.request.headers:
-                        date_modified_since = datetime.datetime.strptime(
-                            self.request.headers["If-Modified-Since"],
-                            HTTP_DATE_FMT,
-                        ).replace(tzinfo=pytz.utc)
+                    if self._is_not_modified_since(result_last_modified):
+                        self.set_status(304)
+                        self.finish()
 
-                        if result_last_modified <= date_modified_since:
-                            self.set_status(304)
-                            self.finish()
-
-                            return True
+                        return True
 
                     self.set_header(
                         "Last-Modified",
