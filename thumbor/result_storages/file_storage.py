@@ -9,6 +9,7 @@
 
 import hashlib
 import os
+import time
 from datetime import datetime
 from os.path import abspath, dirname, exists, getmtime, isdir, isfile, join
 from shutil import move
@@ -218,8 +219,7 @@ class Storage(BaseStorage):
         except FileNotFoundError:
             return True
 
-        timediff = datetime.now() - datetime.fromtimestamp(mtime)
-        return timediff.total_seconds() > expire_in_seconds
+        return time.time() - mtime > expire_in_seconds
 
     @deprecated("Use result's last_modified instead")
     def last_updated(self):
