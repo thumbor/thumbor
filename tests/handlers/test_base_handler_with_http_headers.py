@@ -11,7 +11,7 @@ import os
 import time
 from datetime import datetime, timedelta
 from os.path import dirname
-from unittest import TestCase
+from unittest import TestCase, mock
 
 import pytz
 from tornado.testing import gen_test
@@ -22,6 +22,7 @@ from tests.handlers.test_base_handler import BaseImagingTestCase
 from thumbor.config import Config
 from thumbor.context import Context, ServerParameters
 from thumbor.handlers import BaseHandler
+from thumbor.handlers.imaging import ImagingHandler
 from thumbor.importer import Importer
 
 # pylint: disable=broad-except,abstract-method,attribute-defined-outside-init,line-too-long,too-many-public-methods
@@ -395,3 +396,114 @@ class ImageOperationsWithLastModifiedTestCase(BaseImagingTestCase):
         assert response.code == 200
         assert "Last-Modified" in response.headers
         assert response.body == default_image()
+
+
+class NotModifiedHeadersTestCase(BaseImagingTestCase):
+    enable_etags = True
+
+    def get_context(self):
+        cfg = Config(SECURITY_KEY="ACME-SEC")
+        cfg.LOADER = "thumbor.loaders.file_loader"
+        cfg.FILE_LOADER_ROOT_PATH = self.loader_path
+        cfg.RESULT_STORAGE = "thumbor.result_storages.file_storage"
+        cfg.RESULT_STORAGE_FILE_STORAGE_ROOT_PATH = self.root_path
+        cfg.RESULT_STORAGE_STORES_UNSAFE = True
+        cfg.SEND_IF_MODIFIED_LAST_MODIFIED_HEADERS = True
+        cfg.ENABLE_ETAGS = self.enable_etags
+        cfg.ACCESS_CONTROL_ALLOW_ORIGIN_HEADER = "*"
+        cfg.AUTO_WEBP = True
+
+        importer = Importer(cfg)
+        importer.import_modules()
+        server = ServerParameters(
+            8889, "localhost", "thumbor.conf", None, "info", None
+        )
+        server.security_key = "ACME-SEC"
+        return Context(server, cfg, importer)
+
+    async def fetch_stored_and_not_modified(self):
+        await self.async_fetch("/unsafe/image.jpg")
+        stored = await self.async_fetch("/unsafe/image.jpg")
+        not_modified = await self.async_fetch(
+            "/unsafe/image.jpg",
+            headers={"If-Modified-Since": stored.headers["Last-Modified"]},
+        )
+        assert stored.code == 200
+        assert not_modified.code == 304
+        assert not_modified.body == b""
+
+        return stored.headers, not_modified.headers
+
+    @gen_test
+    async def test_304_by_date_carries_the_headers_of_the_image(self):
+        stored, not_modified = await self.fetch_stored_and_not_modified()
+
+        for name in (
+            "Access-Control-Allow-Origin",
+            "Cache-Control",
+            "Last-Modified",
+            "Server",
+            "Vary",
+        ):
+            with self.subTest(header=name):
+                assert not_modified[name] == stored[name]
+
+        assert "Expires" in not_modified
+        assert not_modified.get("Etag") == stored.get("Etag")
+        assert ("Etag" in not_modified) is self.enable_etags
+
+    @gen_test
+    async def test_304_by_date_does_not_describe_a_body(self):
+        _, not_modified = await self.fetch_stored_and_not_modified()
+
+        assert "Content-Type" not in not_modified
+        assert "Content-Length" not in not_modified
+
+    @gen_test
+    async def test_304_by_date_from_handlers_that_override_methods(self):
+        # pylint: disable=protected-access
+        write_results = ImagingHandler._write_results_to_client
+        finish_request = ImagingHandler.finish_request
+
+        async def write_two_arguments(handler, results, content_type):
+            await write_results(handler, results, content_type)
+
+        async def finish_when_modified(handler, result_from_storage=None):
+            if result_from_storage is None:
+                await finish_request(handler)
+            elif not await handler._process_result_from_storage(
+                result_from_storage
+            ):
+                await finish_request(handler, result_from_storage)
+
+        for name, override in (
+            ("_write_results_to_client", write_two_arguments),
+            ("finish_request", finish_when_modified),
+        ):
+            with (
+                self.subTest(method=name),
+                mock.patch.object(ImagingHandler, name, override),
+            ):
+                stored, not_modified = (
+                    await self.fetch_stored_and_not_modified()
+                )
+
+                assert not_modified["Cache-Control"] == stored["Cache-Control"]
+
+    @gen_test
+    async def test_304_by_date_keeps_the_etag_a_handler_sets(self):
+        prepare = ImagingHandler.prepare
+
+        def prepare_with_etag(handler):
+            prepare(handler)
+            handler.set_header("Etag", '"custom"')
+
+        with mock.patch.object(ImagingHandler, "prepare", prepare_with_etag):
+            stored, not_modified = await self.fetch_stored_and_not_modified()
+
+        assert stored["Etag"] == '"custom"'
+        assert not_modified["Etag"] == '"custom"'
+
+
+class NotModifiedHeadersWithoutEtagsTestCase(NotModifiedHeadersTestCase):
+    enable_etags = False
