@@ -121,6 +121,7 @@ class FetchResult:  # Data Object pylint: disable=too-few-public-methods
 
 class BaseHandler(tornado.web.RequestHandler):
     url_locks = {}
+    _not_modified = False
 
     def prepare(self):
         super().prepare()
@@ -896,15 +897,13 @@ class BaseHandler(tornado.web.RequestHandler):
                     )
 
                 if result_last_modified:
-                    if self._is_not_modified_since(result_last_modified):
-                        self.set_status(304)
-                        self.finish()
-
-                        return True
-
                     self.set_header(
                         "Last-Modified",
                         result_last_modified.strftime(HTTP_DATE_FMT),
+                    )
+
+                    self._not_modified = self._is_not_modified_since(
+                        result_last_modified
                     )
             except NotImplementedError:
                 logger.warning(
@@ -913,7 +912,11 @@ class BaseHandler(tornado.web.RequestHandler):
                     "Last-Updated headers support is disabled."
                 )
 
-        return False
+        if self._not_modified:
+            _, content_type = self.define_image_type(self.context, result)
+            await self._write_results_to_client(result, content_type)
+
+        return self._not_modified
 
     async def finish_request(self, result_from_storage=None):
         if result_from_storage is not None:
@@ -1046,10 +1049,23 @@ class BaseHandler(tornado.web.RequestHandler):
             self.set_header("Vary", "Accept")
 
         self.context.headers = self._headers.copy()
-        self._response_ext = EXTENSION.get(content_type)
-        self._response_length = len(buffer)
+        self._finish_with_image(buffer, content_type)
 
+    def _finish_with_image(self, buffer, content_type):
         self.write(buffer)
+
+        if self._not_modified:
+            # finish() gives an ETag to a 200 only, and a 304 has to carry
+            # the one the 200 would have, which is made from the body
+            if "Etag" not in self._headers:
+                self.set_etag_header()
+
+            self._write_buffer = []
+            self.set_status(304)
+        else:
+            self._response_ext = EXTENSION.get(content_type)
+            self._response_length = len(buffer)
+
         self.finish()
 
     async def _store_results(self, result_storage, metrics, results):
