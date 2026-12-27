@@ -214,6 +214,23 @@ class BaseFilter:
             return instance
         return None
 
+    @staticmethod
+    def gen_color_image(engine, size, color):
+        """Paint an image with a color, given by its name or in hex digits."""
+        refusal = None
+
+        for name in (color, f"#{color}"):
+            try:
+                return engine.gen_image(size, name)
+            except NotImplementedError:
+                raise
+            except (ValueError, RuntimeError) as error:
+                refusal = error
+
+        raise tornado.web.HTTPError(
+            400, "Invalid color: %r (%s)", color, refusal
+        ) from refusal
+
     def __init__(self, params, context=None):
         params = self.regex.match(params) if self.regex else None
         if params:
