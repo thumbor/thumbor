@@ -58,14 +58,9 @@ class Filter(BaseFilter):
             self.fill_engine.set_image_data(data)
             self.fill_engine.resize(target_width, target_height)
         else:
-            try:
-                self.fill_engine.image = self.fill_engine.gen_image(
-                    (target_width, target_height), color
-                )
-            except (ValueError, RuntimeError):
-                self.fill_engine.image = self.fill_engine.gen_image(
-                    (target_width, target_height), f"#{color}"
-                )
+            self.fill_engine.image = self.gen_color_image(
+                self.fill_engine, (target_width, target_height), color
+            )
 
         final_width, final_height = self.engine.size
 
