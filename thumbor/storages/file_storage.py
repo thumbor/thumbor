@@ -9,7 +9,7 @@
 
 import hashlib
 import os
-from datetime import datetime
+import time
 from json import dumps, loads
 from os.path import dirname, exists, getmtime, splitext
 from shutil import move
@@ -153,8 +153,5 @@ class Storage(storages.BaseStorage):
     def __is_expired(self, path):
         if self.context.config.STORAGE_EXPIRATION_SECONDS is None:
             return False
-        timediff = datetime.now() - datetime.fromtimestamp(getmtime(path))
-        return (
-            timediff.total_seconds()
-            > self.context.config.STORAGE_EXPIRATION_SECONDS
-        )
+        age = time.time() - getmtime(path)
+        return age > self.context.config.STORAGE_EXPIRATION_SECONDS
