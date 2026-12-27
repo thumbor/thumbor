@@ -102,8 +102,8 @@ WRITABLE_MODES = {
     "HEIF": _MODES_REFUSED_AS_HEIF,
 }
 # Pillow takes the alpha of a LAB image from a byte that a resize leaves at
-# 0, and it has no conversion of La but the one to LA
-_MODES_BEFORE_RGBA = {"LAB": "RGB", "La": "LA"}
+# 0, and it has no conversion of LAB to gray, nor of La but the one to LA
+_MODES_IN_BETWEEN = {"LAB": "RGB", "La": "LA"}
 
 ImageFile.MAXBLOCK = 2**25
 ImageFile.LOAD_TRUNCATED_IMAGES = True
@@ -349,13 +349,15 @@ def _gif_palette_frames(data):
         GifImagePlugin.LOADING_STRATEGY = previous
 
 
-def _to_rgba(image):
+def _to_convertible_mode(image):
     image = to_8_bits(image)
-    between = _MODES_BEFORE_RGBA.get(image.mode)
-    if between:
-        image = image.convert(between)
+    between = _MODES_IN_BETWEEN.get(image.mode)
 
-    return image.convert("RGBA")
+    return image.convert(between) if between else image
+
+
+def _to_rgba(image):
+    return _to_convertible_mode(image).convert("RGBA")
 
 
 def _with_exif_header(exif):
@@ -1789,7 +1791,7 @@ class Engine(BaseEngine):
         return converted_image.mode, converted_image.tobytes()
 
     def convert_to_grayscale(self, update_image=True, alpha=True):
-        image = to_8_bits(self.image)
+        image = _to_convertible_mode(self.image)
         mode = "LA" if alpha and image.has_transparency_data else "L"
         if mode == "LA" and image.mode == "RGB":
             # Straight to LA, Pillow leaves the red sample of the colorkey

@@ -180,6 +180,28 @@ class ImageOperationsWithModesWritersRefuseTestCase(BaseImagingTestCase):
         assert_close_to_the_srgb_colors(image)
 
     @gen_test
+    async def test_serves_lab_in_grayscale(self):
+        grays = [
+            Image.new("RGB", (1, 1), color).convert("L").getpixel((0, 0))
+            for color in SRGB_COLORS
+        ]
+
+        for size in ("", "16x16/", "32x32/"):
+            with self.subTest(size=size):
+                response = await self.async_fetch(
+                    f"/unsafe/{size}filters:grayscale():format(png)/lab.tif"
+                )
+
+                assert response.code == 200
+                image = Image.open(BytesIO(response.body))
+                assert image.mode == "L"
+                scale = image.width // 16
+
+                for (left, top), gray in zip(QUADRANTS, grays):
+                    center = ((left + 4) * scale, (top + 4) * scale)
+                    assert abs(image.getpixel(center) - gray) <= 3
+
+    @gen_test
     async def test_serves_ycbcr_as_png_in_the_colors_of_the_source(self):
         if "ycbcr.tif" not in self.modes:
             self.skipTest(YCBCR_TIFF_READ_AS_RGB)

@@ -1530,6 +1530,29 @@ def test_16bit_grayscale_colorkey_reaches_8bit_grayscale(alpha, mode):
     assert gray_bands(engine.image, band=3) == [255, 0, 255, 255]
 
 
+@pytest.mark.parametrize("alpha,mode", [(True, "LA"), (False, "L")])
+def test_premultiplied_gray_is_converted_to_grayscale(alpha, mode):
+    engine = Engine(Context(config=Config()))
+    engine.image = Image.new("LA", (4, 4), (100, 51)).convert("La")
+
+    image = engine.convert_to_grayscale(alpha=alpha)
+
+    assert image.mode == mode
+    assert image.getpixel((0, 0)) == ((100, 51) if alpha else 100)
+
+
+@pytest.mark.parametrize("alpha", [True, False])
+def test_lab_is_converted_to_grayscale_for_the_detectors(alpha):
+    engine = Engine(Context(config=Config()))
+    engine.image = Image.new("LAB", (4, 4), (137, 128, 128))
+
+    image = engine.convert_to_grayscale(update_image=False, alpha=alpha)
+
+    assert image.mode == "L"
+    assert abs(image.getpixel((0, 0)) - 128) <= 3
+    assert engine.image.mode == "LAB"
+
+
 def test_16bit_grayscale_keeps_what_the_image_carries():
     engine = gray_16bit_engine(icc_profile=b"profile", dpi=(300, 300))
 
