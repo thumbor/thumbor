@@ -110,8 +110,15 @@ class Filter(BaseFilter):
         )
 
     async def on_fetch_done(self, result):
-        # TODO if result.successful is False how can the error be handled?
         if isinstance(result, LoaderResult):
+            if not result.successful:
+                logger.warning(
+                    "bad frame result error=%s metadata=%s",
+                    result.error,
+                    result.metadata,
+                )
+                raise tornado.web.HTTPError(400)
+
             buffer = result.buffer
         else:
             buffer = result

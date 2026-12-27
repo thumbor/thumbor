@@ -7,6 +7,8 @@
 # http://www.opensource.org/licenses/mit-license
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
+from unittest import mock
+
 from tornado.testing import gen_test
 from tornado.web import HTTPError
 
@@ -14,10 +16,37 @@ from thumbor.config import Config
 from thumbor.context import Context
 from thumbor.filters import frame
 from thumbor.importer import Importer
+from thumbor.loaders import LoaderResult
 from thumbor.testing import FilterTestCase
 
 
 class FrameFilterTestCase(FilterTestCase):
+    @gen_test
+    async def test_frame_that_cannot_be_loaded_is_a_bad_request(self):
+        for error in (
+            LoaderResult.ERROR_NOT_FOUND,
+            LoaderResult.ERROR_UPSTREAM,
+            LoaderResult.ERROR_TIMEOUT,
+        ):
+            with self.subTest(error=error):
+                filter_instance = self.get_filter(
+                    "thumbor.filters.frame", "frame(missing.png)"
+                )
+                modules = filter_instance.context.modules
+                modules.storage = mock.AsyncMock()
+                modules.storage.get.return_value = None
+                modules.loader = mock.AsyncMock()
+                modules.loader.validate = mock.Mock(return_value=True)
+                modules.loader.load.return_value = LoaderResult(
+                    successful=False, error=error
+                )
+
+                with self.assertRaises(HTTPError) as raised:
+                    await filter_instance.run()
+
+                assert raised.exception.status_code == 400
+                modules.storage.put.assert_not_awaited()
+
     @gen_test
     async def test_frame_validate_allowed_source(self):
         config = Config(
