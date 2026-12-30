@@ -126,6 +126,14 @@ class FiltersFactory:
         return FiltersRunner(filter_instances)
 
 
+def _engines_of(engine):
+    # is_multiple() is not asked: an engine that hands its image to another
+    # one answers it for itself, and the operations already went to the
+    # engines of the frames that the other one holds
+    frames = getattr(engine, "multiple_engine", None)
+    return frames.frame_engines if frames else [engine]
+
+
 class FiltersRunner:
     def __init__(self, filter_instances):
         self.filter_instances = filter_instances
@@ -137,16 +145,27 @@ class FiltersRunner:
 
         while filters:
             filter_to_run = filters.pop(0)
-            try:
+            if skip_unimplemented:
+                await self._run_or_skip(filter_to_run)
+            else:
                 await filter_to_run.run()
-            except NotImplementedError:
-                if not skip_unimplemented:
-                    raise
-                logger.warning(
-                    "[Filters] %s skipped: the engine does not implement "
-                    "what it needs",
-                    filter_to_run.runnable_method.filter_data["name"],
-                )
+
+    @staticmethod
+    async def _run_or_skip(filter_to_run):
+        engine = next(iter(_engines_of(filter_to_run.engine)), None)
+        image = getattr(engine, "image", None)
+        try:
+            await filter_to_run.run()
+        except NotImplementedError:
+            # The filter is skipped as one that did not run, so the image it
+            # replaced on the way to the missing operation is put back
+            if getattr(engine, "image", None) is not image:
+                engine.image = image
+            logger.warning(
+                "[Filters] %s skipped: the engine does not implement "
+                "what it needs",
+                filter_to_run.runnable_method.filter_data["name"],
+            )
 
 
 class BaseFilter:
@@ -247,15 +266,10 @@ class BaseFilter:
 
     async def _run_on(self, engine, is_first_frame):
         self.engine = engine
-        image = getattr(engine, "image", None)
         try:
             return await self.runnable_method(*self.params)
         except NotImplementedError as error:
             if is_first_frame:
-                # A filter the engine cannot run may be skipped, as one that
-                # did not run, so the image it replaced on the way to the
-                # missing operation is put back
-                engine.image = image
                 raise
             # This one already changed the frames before
             name = self.runnable_method.filter_data["name"]
@@ -272,15 +286,9 @@ class BaseFilter:
         filter_name = self.runnable_method.filter_data["name"]
         start = time.perf_counter()
 
-        # is_multiple() is not asked: an engine that hands its image to
-        # another one answers it for itself, and the operations already
-        # went to the engines of the frames that the other one holds
-        frames = getattr(self.engine, "multiple_engine", None)
-        engines_to_run = frames.frame_engines if frames else [self.engine]
-
         results = []
         try:
-            for engine in engines_to_run:
+            for engine in _engines_of(self.engine):
                 results.append(await self._run_on(engine, not results))
             if metrics:
                 metrics.incr(f"filter.{filter_name}.count")
