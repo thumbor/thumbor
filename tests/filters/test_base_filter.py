@@ -8,6 +8,7 @@
 # Copyright (c) 2011 globo.com thumbor@googlegroups.com
 
 import sys
+import weakref
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -427,6 +428,101 @@ class UnimplementedAtAFrameTestCase(BaseFilterTestCase):
 
                 assert not isinstance(failure.value, NotImplementedError)
                 assert isinstance(failure.value.__cause__, NotImplementedError)
+
+
+class ReplacedImage:
+    pass
+
+
+class ReplaceImageFilter(BaseFilter):
+    @filter_method(BaseFilter.Boolean)
+    async def my_replace_image_filter(self, implemented):
+        replaced = weakref.ref(self.engine.image)
+        self.engine.image = ReplacedImage()
+        self.engine.replaced_image_is_kept = replaced() is not None
+        if not implemented:
+            raise NotImplementedError()
+
+
+class ImageReplacedByAFilterTestCase(BaseFilterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.engine = SimpleNamespace(image=ReplacedImage())
+        self.context.modules.engine = self.engine
+        self.factory = FiltersFactory([ReplaceImageFilter])
+
+    def apply(self, implemented, **kwargs):
+        runner = self.factory.create_instances(
+            self.context, f"my_replace_image_filter({implemented})"
+        )
+        return runner.apply_filters(
+            thumbor.filters.PHASE_POST_TRANSFORM, **kwargs
+        )
+
+    @gen_test
+    async def test_is_released_while_the_filter_runs(self):
+        await self.apply(implemented=True)
+
+        assert not self.engine.replaced_image_is_kept
+
+    @gen_test
+    async def test_is_put_back_when_the_filter_is_skipped(self):
+        image = self.engine.image
+
+        await self.apply(implemented=False, skip_unimplemented=True)
+
+        assert self.engine.image is image
+
+    @gen_test
+    async def test_is_not_put_back_when_the_filter_runs(self):
+        image = self.engine.image
+
+        await self.apply(implemented=True, skip_unimplemented=True)
+
+        assert self.engine.image is not image
+
+    @gen_test
+    async def test_of_the_first_frame_is_put_back(self):
+        frames = [SimpleNamespace(image=ReplacedImage()) for _ in range(2)]
+        images = [frame.image for frame in frames]
+        self.engine.multiple_engine = SimpleNamespace(frame_engines=frames)
+
+        await self.apply(implemented=False, skip_unimplemented=True)
+
+        assert [frame.image for frame in frames] == images
+
+    @gen_test
+    async def test_is_not_asked_of_an_engine_with_no_frames(self):
+        image = self.engine.image
+        self.engine.multiple_engine = SimpleNamespace(frame_engines=[])
+
+        await self.apply(implemented=False, skip_unimplemented=True)
+
+        assert self.engine.image is image
+
+
+class ReadOnlyImageEngine:
+    @property
+    def image(self):
+        return "image"
+
+
+class ReadOnlyImageTestCase(BaseFilterTestCase):
+    @gen_test
+    async def test_filter_that_left_the_image_alone_is_skipped(self):
+        self.context.modules.engine = ReadOnlyImageEngine()
+        runner = FiltersFactory([UnimplementedFilter]).create_instances(
+            self.context, "my_unimplemented_filter()"
+        )
+
+        with self.assertLogs("thumbor", "WARNING") as logs:
+            await runner.apply_filters(
+                thumbor.filters.PHASE_POST_TRANSFORM, skip_unimplemented=True
+            )
+
+        assert any(
+            "my_unimplemented_filter skipped" in line for line in logs.output
+        )
 
 
 class WithOneValidParamFilterTestCase(BaseFilterTestCase):

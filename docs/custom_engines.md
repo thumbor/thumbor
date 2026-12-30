@@ -72,8 +72,8 @@ A GIF is the exception. Up to 7.8.0 the filters that run after the image is
 cropped and resized were not applied to one, so when such a filter reaches an
 operation that raises `NotImplementedError`, as the ones `BaseEngine` only
 declares do, thumbor logs a warning, skips that filter and runs the next ones.
-The engine gets back the `image` it had before the filter ran, so an image the
-filter replaced on the way to that operation is undone, and what the filter
+If the filter replaced the `image` of the engine on the way to that operation,
+the engine gets back the one it had before the filter ran. What the filter
 changed in place stays. When the operation is missing only at a later frame of
 an animated GIF, the frames before it are already changed, so the filter is not
 skipped and the request fails. Any other source answers with the error.
