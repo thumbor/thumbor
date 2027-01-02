@@ -269,7 +269,8 @@ The json looks like this:
         source: {
             url: "path/to/my/nice/image.jpg",
             width: 800,
-            height: 600
+            height: 600,
+            frameCount: 1
         },
         operations: [
             {
@@ -286,7 +287,20 @@ The json looks like this:
             },
             { type: "flip_horizontally" },
             { type: "flip_vertically" }
-        ]
+        ],
+        target: {
+            width: 300,
+            height: 200
+        }
     }
 }
 ```
+
+`source` is the image the operations start from: thumbor has already turned it by
+its EXIF orientation, when `RESPECT_ORIENTATION` is on, and reduced it to
+`MAX_WIDTH` and `MAX_HEIGHT`. An SVG is drawn at the size of the request, so that
+size is its `source` too. The gifsicle engine crops a GIF before it reduces it, so
+there `source` is the size of the file, which is the one the coordinates in
+`operations` refer to. `target` is the image thumbor would answer, with what
+those limits and filters such as `fill` and `rotate` do to its size, although
+neither is listed in `operations`.

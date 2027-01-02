@@ -27,9 +27,15 @@ class GifSicleError(RuntimeError):
 
 
 class Engine(PILEngine):
+    queued_size = None
+
     @property
     def size(self):
         return self.image_size
+
+    @property
+    def output_size(self):
+        return self.queued_size or self.size
 
     def run_gifsicle(self, command):
         if self.context.server.gifsicle_path is None or not which(
@@ -84,6 +90,7 @@ class Engine(PILEngine):
 
     def update_image_info(self):
         self._is_multiple = False
+        self.queued_size = None
 
         result = self.run_gifsicle("--info").decode("utf-8")
         size = GIFSICLE_SIZE_REGEX.search(result)
@@ -113,12 +120,15 @@ class Engine(PILEngine):
 
         if width > 0 and height == 0:
             arguments = f"--resize-width {width}"
+            height = max(1, int(self.get_proportional_height(width)))
         elif height > 0 and width == 0:
             arguments = f"--resize-height {height}"
+            width = max(1, int(self.get_proportional_width(height)))
         else:
             arguments = f"--resize {width}x{height}"
 
         self.operations.append(arguments)
+        self.queued_size = (width, height)
 
     def crop(self, left, top, right, bottom):
         left, top, right, bottom = map(int, (left, top, right, bottom))

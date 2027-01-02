@@ -556,6 +556,14 @@ class BaseEngine:
             return self.multiple_engine.size()
         return self.image.size
 
+    @property
+    def output_size(self):
+        """
+        The size of the image the engine would write now. It is not ``size``
+        in an engine that puts a resize off until then.
+        """
+        return self.size
+
     def can_convert_to_webp(self):
         return (
             self.size[0] <= WEBP_SIDE_LIMIT and self.size[1] <= WEBP_SIDE_LIMIT

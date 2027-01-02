@@ -21,11 +21,16 @@ class JSONEngine(BaseEngine):
         self.callback_name = callback_name
         self.operations = []
         self.focal_points = []
+        self.source_size = self.engine.size
         self.refresh_image()
         self.exif = getattr(engine, "exif", None)
 
     def refresh_image(self):
         self.image = self.engine.image
+
+    def reorientate(self, override_exif=True):
+        super().reorientate(override_exif)
+        self.source_size = self.engine.size
 
     @property
     def size(self):
@@ -62,17 +67,7 @@ class JSONEngine(BaseEngine):
         self.operations.append({"type": "flip_horizontally"})
 
     def get_target_dimensions(self):
-        width, height = self.engine.size
-        for operation in self.operations:
-            if operation["type"] == "crop":
-                width = operation["right"] - operation["left"]
-                height = operation["bottom"] - operation["top"]
-
-            if operation["type"] == "resize":
-                width = operation["width"]
-                height = operation["height"]
-
-        return (width, height)
+        return self.engine.output_size
 
     def gen_image(self, size, color):
         return self.engine.gen_image(size, color)
@@ -138,7 +133,7 @@ class JSONEngine(BaseEngine):
 
     def read(self, extension, quality):
         target_width, target_height = self.get_target_dimensions()
-        width, height = self.engine.size
+        width, height = self.source_size
         thumbor_json = {
             "thumbor": {
                 "source": {

@@ -109,6 +109,43 @@ class GifEngineTestCase(TestCase):
 
         assert Image.open(BytesIO(result)).size == (70, 70)
 
+    def test_output_size_is_the_one_a_queued_resize_leads_to(self):
+        buffer = BytesIO()
+        Image.new("L", (400, 2)).save(buffer, "GIF")
+
+        for dimensions, expected in (
+            ((30, 20), (30, 20)),
+            ((30.0, 20.0), (30, 20)),
+            ((40, 10), (40, 10)),
+            ((200, 0), (200, 1)),
+            ((80, 0), (80, 1)),
+            ((0, 4), (800, 4)),
+        ):
+            with self.subTest(dimensions=dimensions):
+                engine = Engine(self.context)
+                engine.load(buffer.getvalue(), ".gif")
+                engine.resize(50, 50)
+                engine.resize(*dimensions)
+
+                assert tuple(engine.size) == (400, 2)
+                assert engine.output_size == expected
+                with Image.open(BytesIO(engine.read())) as image:
+                    assert image.size == expected
+
+    def test_output_size_is_the_one_of_the_image_after_a_crop(self):
+        engine = self.load_animated_gif()
+
+        assert tuple(engine.output_size) == (100, 100)
+
+        # The second crop has no resize waiting, as the first took it along
+        engine.resize(50, 50)
+        engine.crop(10, 10, 40, 30)
+        engine.crop(0, 0, 20, 10)
+
+        assert tuple(engine.output_size) == (20, 10)
+        with Image.open(BytesIO(engine.read())) as image:
+            assert image.size == (20, 10)
+
     def test_is_multiple_should_returns_true_if_gif_has_many_frames(self):
         engine = Engine(self.context)
         with open(join(STORAGE_PATH, "animated.gif"), "rb") as image_file:

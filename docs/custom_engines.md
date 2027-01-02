@@ -41,6 +41,10 @@ Keep the defaults on `read()`. `BaseEngine` declares both arguments as
 required, but the `frame` filter calls `read()` without arguments on a new
 instance of the configured engine, as the PIL engine allows.
 
+The metadata endpoint answers `output_size` as the size of the target, which is
+`size` by default. Override it in an engine that puts a resize off until
+`read()` and leaves `size` as it was, as the gifsicle engine does.
+
 `BaseEngine.load()` detects the extension and converts SVG input before calling
 `create_image()`. After `create_image()` returns, it keeps `self.exif` to read
 the EXIF metadata from when `engine.metadata` is asked for, unless
