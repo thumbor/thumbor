@@ -31,6 +31,7 @@ from thumbor.context import (
     RequestParameters,
 )
 from thumbor.engines import BaseEngine, EngineResult
+from thumbor.engines.extensions.jxl import engine_can_encode
 from thumbor.engines.json_engine import JSONEngine
 from thumbor.loaders import LoaderResult
 from thumbor.result_storages import ResultStorageResult
@@ -50,6 +51,8 @@ HTTP_DATE_FMT = "%a, %d %b %Y %H:%M:%S GMT"
 MIMETYPE_IMAGE_WILDCARD = "image/*"
 MIMETYPE_JPEG = "image/jpeg"
 MIMETYPE_JPG = "image/jpg"
+
+UNSUPPORTED_MEDIA_TYPE = "Unsupported Media Type"
 
 PREFERENCE_AUTO_IMAGE_FORMAT_METHODS = {
     "webp": "_supports_webp",
@@ -813,6 +816,12 @@ class BaseHandler(tornado.web.RequestHandler):
                 quality = self.context.config.HEIF_QUALITY
                 if quality is None:
                     quality = 75
+            elif (
+                image_extension == ".jxl"
+                and self.context.config.JXL_QUALITY is not None
+                and engine_can_encode(context.request.engine)
+            ):
+                quality = self.context.config.JXL_QUALITY
             else:
                 quality = self.context.config.QUALITY
 
@@ -1433,7 +1442,7 @@ class ImageApiHandler(ContextHandler):
         mime = BaseEngine.get_mimetype(body)
 
         if mime == "image/svg+xml":
-            self._error(415, "Unsupported Media Type")
+            self._error(415, UNSUPPORTED_MEDIA_TYPE)
 
             return False
 
@@ -1446,7 +1455,12 @@ class ImageApiHandler(ContextHandler):
         try:
             engine.load(body, None)
         except IOError:
-            self._error(415, "Unsupported Media Type")
+            self._error(415, UNSUPPORTED_MEDIA_TYPE)
+
+            return False
+
+        if engine.image is None:
+            self._error(415, UNSUPPORTED_MEDIA_TYPE)
 
             return False
 

@@ -32,6 +32,7 @@ from PIL import __version__ as PILLOW_VERSION
 from PIL import features as pillow_features
 
 from thumbor.engines import BaseEngine
+from thumbor.engines.extensions import jxl
 from thumbor.engines.extensions.exif import keep_tags
 from thumbor.engines.extensions.exif_orientation_editor import EXIF_HEADER
 from thumbor.filters.fill import Filter
@@ -64,6 +65,11 @@ try:
 except ImportError:
     HeifImagePlugin = None
 
+try:
+    import pillow_jxl
+except ImportError:
+    pillow_jxl = None
+
 HAVE_AVIF = _avif is not None
 HAVE_HEIF = HeifImagePlugin is not None
 
@@ -78,6 +84,7 @@ FORMATS = {
     ".avif": "AVIF",
     ".heic": "HEIF",
     ".heif": "HEIF",
+    ".jxl": "JXL",
 }
 
 KEEP_EXIF_COPYRIGHT_TAGS = [
@@ -420,6 +427,8 @@ class Engine(BaseEngine):
                 "MAX_PIXELS config variable set to invalid type. Has to be int on None"
             )
 
+        jxl.claim_only_jxl()
+
     def gen_image(self, size, color):
         if color == "transparent":
             color = None
@@ -519,9 +528,20 @@ class Engine(BaseEngine):
             and "transparency" in image.info
         )
 
+    def _open_image(self, buffer):
+        if not jxl.is_jxl(buffer):
+            return Image.open(BytesIO(buffer))
+
+        if pillow_jxl is not None:
+            pillow_jxl.JpegXLImagePlugin.DECODE_THREADS = jxl.codec_threads(
+                self.context.config.JXL_THREADS
+            )
+
+        return jxl.open_image(buffer)
+
     def create_image(self, buffer):
         try:
-            img = Image.open(BytesIO(buffer))
+            img = self._open_image(buffer)
         except DECOMPRESSION_BOMB_EXCEPTIONS as error:
             logger.warning("[PILEngine] create_image failed: %s", error)
 
@@ -1378,6 +1398,17 @@ class Engine(BaseEngine):
             extension or self.extension
         )
 
+        if requested_extension == ".jxl" and not jxl.can_encode():
+            requested_extension = (
+                self.extension
+                if self.extension != ".jxl"
+                else self.get_default_extension()
+            )
+            logger.warning(
+                "[PILEngine] JPEG XL encoding unavailable, defaulting to %s",
+                requested_extension,
+            )
+
         # 1 and P mode images will be much smaller if converted back to
         # their original mode. So let's do that after resizing. Get $$.
 
@@ -1433,7 +1464,7 @@ class Engine(BaseEngine):
         if FORMATS.get(ext) not in ("PNG", "HEIF"):
             self.image = to_8_bits(self.image)
 
-        if FORMATS.get(ext) in ("WEBP", "AVIF", "HEIF"):
+        if FORMATS.get(ext) in ("WEBP", "AVIF", "HEIF", "JXL"):
             self._promote_colorkey()
 
         if quality is None:
@@ -1522,6 +1553,23 @@ class Engine(BaseEngine):
                     self.image = srgb_image
                     self.icc_profile = srgb_image.info.get("icc_profile")
 
+        if ext == ".jxl":
+            config = self.context.config
+
+            if config.PRESERVE_EXIF_INFO:
+                # JPEG XL decoders show the image as the codestream orients
+                # it, whatever the EXIF written next to it says
+                self.exif = jxl.with_exif_header(self.exif)
+                self.reorientate()
+
+            options = jxl.encoder_options(
+                options["quality"], config.JXL_EFFORT, config.JXL_THREADS
+            )
+            self.image = jxl.prepare_image(
+                self.image, self.icc_profile, config.SRGB_PROFILE
+            )
+            self.icc_profile = None
+
         if self.icc_profile is not None:
             options["icc_profile"] = self.icc_profile
 
@@ -1536,6 +1584,9 @@ class Engine(BaseEngine):
         if self.context.config.PRESERVE_EXIF_INFO:
             if self.exif is not None:
                 options["exif"] = self.exif
+
+        if ext == ".jxl" and options["exif"]:
+            options["exif"] = jxl.exif_to_box(options["exif"])
 
         try:
             if ext == ".webp":
@@ -1807,10 +1858,10 @@ class Engine(BaseEngine):
         return image
 
     def _promote_colorkey(self):
-        # WebP, AVIF and HEIF store an alpha channel, not a colorkey, and
-        # not every writer turns one into the other. A 16-bit image gives
-        # up its depth for it, as in resize(), unless no pixel has the
-        # colorkey, which leaves any image as it is
+        # WebP, AVIF, HEIF and JPEG XL store an alpha channel, not a
+        # colorkey, and not every writer turns one into the other. A 16-bit
+        # image gives up its depth for it, as in resize(), unless no pixel
+        # has the colorkey, which leaves any image as it is
         if "transparency" not in self.image.info or self.deep_colorkey:
             return
 
@@ -1845,6 +1896,9 @@ class Engine(BaseEngine):
 
     def heif_enabled(self):
         return HAVE_HEIF
+
+    def jxl_enabled(self):
+        return jxl.can_encode()
 
     def paste(self, other_engine, pos, merge=True):
         if merge and not FILTERS_AVAILABLE:
