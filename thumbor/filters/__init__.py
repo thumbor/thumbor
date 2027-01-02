@@ -141,7 +141,7 @@ class FiltersRunner:
     async def apply_filters(self, phase, skip_unimplemented=False):
         filters = self.filter_instances.get(phase, None)
         if not filters:
-            return None
+            return
 
         while filters:
             filter_to_run = filters.pop(0)
@@ -280,7 +280,7 @@ class BaseFilter:
 
     async def run(self):
         if self.params is None:
-            return
+            return None
 
         metrics = self.context.metrics if self.context else None
         filter_name = self.runnable_method.filter_data["name"]

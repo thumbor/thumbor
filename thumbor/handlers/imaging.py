@@ -132,7 +132,7 @@ class ImagingHandler(ContextHandler):
                 self._error(400, f"Malformed URL: {url}")
                 return
 
-        return await self.execute_image_operations()
+        await self.execute_image_operations()
 
     async def get(self, **kw):
         return await self.check_image(kw)

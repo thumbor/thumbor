@@ -36,7 +36,9 @@ class Detector(BaseDetector):
                 "Error during feature detection; skipping to next detector"
             )
 
-            return await self.next()  # pylint: disable=not-callable
+            await self.next()  # pylint: disable=not-callable
+
+            return
 
         points = cv2.goodFeaturesToTrack(  # pylint: disable=no-member
             img,

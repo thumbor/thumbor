@@ -24,10 +24,10 @@ class Storage(storages.BaseStorage):
 
     async def put(self, image_bytes):
         if self.storage is None:
-            return
+            return None
         return self.storage.put(image_bytes)
 
     async def get(self):
         if self.storage is None:
-            return
+            return None
         return await compatibility_get(func=self.storage.get)

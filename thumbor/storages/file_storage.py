@@ -39,7 +39,7 @@ class Storage(storages.BaseStorage):
 
     async def put_crypto(self, path):
         if not self.context.config.STORES_CRYPTO_KEY_FOR_EACH_IMAGE:
-            return
+            return None
 
         file_abspath = self.path_on_filesystem(path)
         file_dir_abspath = dirname(file_abspath)
