@@ -1339,7 +1339,7 @@ class BaseHandler(tornado.web.RequestHandler):
         if url not in BaseHandler.url_locks:
             BaseHandler.url_locks[url] = Condition()
         else:
-            return await BaseHandler.url_locks[url].wait()
+            await BaseHandler.url_locks[url].wait()
 
     def release_url_lock(self, url):
         try:

@@ -189,7 +189,8 @@ class Filter(BaseFilter):
                 buffer = await self.storage.get(self.url)
             if buffer is not None:
                 self.watermark_buffer = buffer
-                return self.on_image_ready(buffer)
+                self.on_image_ready(buffer)
+                return
 
             if not self.validate(self.url):
                 raise tornado.web.HTTPError(400)
