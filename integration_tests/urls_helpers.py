@@ -83,6 +83,7 @@ FILTERS = [
     "filters:gifv(mp4)",
     "filters:max_age(600)",
     "filters:upscale()",
+    "filters:zoom(0.5)",
     "filters:format(avif)",
     "filters:format(heic)",
     "filters:format(heif)",

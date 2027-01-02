@@ -54,4 +54,5 @@ strip_exif
 strip_icc
 upscale
 watermark
+zoom
 ```

@@ -9,6 +9,8 @@
 
 # pylint: disable=protected-access
 
+import importlib.util
+import inspect
 from time import sleep
 from unittest import mock
 
@@ -30,6 +32,18 @@ async def test_can_get_threadpool_instance():
 
     instance3 = ThreadPool.instance(11)
     assert instance3 != instance
+
+
+def test_can_reset_before_the_first_instance():
+    spec = importlib.util.spec_from_file_location(
+        "untouched_threadpool", inspect.getfile(ThreadPool)
+    )
+    untouched = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(untouched)
+
+    untouched.ThreadPool.reset()
+
+    assert untouched.ThreadPool._instance is None
 
 
 @pytest.mark.asyncio
